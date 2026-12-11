@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 import anyio
 from pydantic import Field
 
-from . import __version__, analysis, config, export, studio_app
+from . import __version__, analysis, cdlink, config, export, studio_app
 from .mcu import BUTTONS, MASTER, MCUSurface
 from .midi_port import MidiLink
 from .mixer import Mixer
@@ -50,6 +50,7 @@ mcp_server = None
 surface: MCUSurface | None = None
 mixer: Mixer | None = None
 link: MidiLink | None = None
+cd: cdlink.CDLink | None = None
 
 
 EXPECTED_ERRORS = (ValueError, LookupError, RuntimeError, OSError, TimeoutError, studio_app.AutomationError)
@@ -120,6 +121,8 @@ def build_server():
             "bounce_folder": str(config.bounce_dir()),
             "fader_calibrated": mixer.is_calibrated() if mixer else False,
             "settings_folder": str(config.data_dir()),
+            "castle_danger_link": ("connected" if cd and cd.connected else (cd.last_error if cd else "off")),
+            "castle_danger_plugins": len(cd.plugins()) if cd else 0,
         }
 
     @app.tool(description="List the MIDI inputs and outputs on this computer (to troubleshoot the connection).")
@@ -280,6 +283,35 @@ def build_server():
         mixer.save_fader_curve(points)
         return {"saved_points": mixer.fader_curve()}
 
+    # ------------------------------------------------- Castle Danger plugins
+    @app.tool(description=(
+        "List the Castle Danger plugins open in the DAW (via Castle Danger Link): plugin, track "
+        "(The Servant reports its track), role, REBEL, and current settings in real units."))
+    @_blocking
+    def linked_plugins(details: bool = True) -> dict:
+        if cd is None:
+            raise RuntimeError("Castle Danger Link is off")
+        cd.refresh()
+        peers = cd.plugins()
+        return {"connected": cd.connected, "plugins": [p.summary(details) for p in peers],
+                "note": None if peers else (cd.last_error or "no Castle Danger plugins are open")}
+
+    @app.tool(description=(
+        "Change a Castle Danger plugin's settings, exactly as if its knobs were turned (undo and automation work). "
+        "target: track name (for The Servant), plugin name if only one is open, or the id from linked_plugins. "
+        "params: {param_id: value in real units}. The Servant: hpf 20-400 Hz (20 = off), lpf 2000-20000 Hz "
+        "(20000 = off), t1..t6 + f/g/q tone EQ bands (e.g. t1g gain -12..12 dB, t1f Hz, t1q 0.3-6), trim -24..12 dB, "
+        "compOn 0/1, comp 0-100 %, compStyle 0-4, deessOn 0/1, deess 0-100, deessHz, transOn 0/1, transAtk/transSus "
+        "-100..100, amount 0-150 %. Settings the plugin keeps locked (REBEL, LOCK) are left alone and reported. "
+        "Ask the user before changing their plugins, and say what you changed."))
+    @_blocking
+    def set_plugin(target: str, params: dict[str, float], note: str = "") -> dict:
+        if cd is None:
+            raise RuntimeError("Castle Danger Link is off")
+        if not params:
+            raise ValueError("give at least one parameter")
+        return cd.set_params(target, params, note=note or "Set by Overlord")
+
     # ---------------------------------------------------- Studio Pro app
     @app.tool(description="List a Studio Pro menu's items, e.g. ['Song'] or ['Song','Export']. Empty list returns the menu bar.")
     @_blocking
@@ -360,11 +392,15 @@ def main() -> None:
         except Exception:
             log.exception("enabling meters failed")
     log.info("bounce folder: %s", config.bounce_dir())
+    global cd
+    cd = cdlink.CDLink()
+    cd.start()
     mcp_server = build_server()
     try:
         mcp_server.run("stdio")
     finally:
         link.close()
+        cd.stop()
 
 
 if __name__ == "__main__":

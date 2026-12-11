@@ -13,6 +13,10 @@ clicking around the screen:
 - **Measuring**: loudness (LUFS, range), true peak, clipping, dynamics, tone by band, stereo width
   and phase. Compares your mix to a reference song, and finds stems fighting over the same frequencies.
 
+- **Castle Danger plugins**: joins the Castle Danger Link the Mix System plugins already share,
+  so Claude can read and set The Servant and the other plugins directly, in real units, on
+  any track (REBEL and LOCK are respected).
+
 Claude can't hear. It mixes the way an engineer with a meter bridge would: change something, bounce,
 measure against a reference, adjust. Your ears make the final call.
 
