@@ -81,3 +81,60 @@ def test_previous_bounce_is_renamed_not_overwritten(tmp_path):
     assert (tmp_path / kept[0]).read_bytes() == b"first bounce"
     assert (tmp_path / "Legal Homicide(2).wav").exists()
     assert protect_previous(tmp_path, None) == []
+
+
+def test_export_finds_a_bounce_saved_elsewhere(tmp_path, monkeypatch):
+    """A new song exports to its own Mixdown folder: Overlord finds it and moves it in."""
+    import threading, time as _t
+    from overlord import config, export, studio_app
+    bounces = tmp_path / "Overlord" / "Bounces"; bounces.mkdir(parents=True)
+    song = tmp_path / "Documents" / "Songs" / "New Song" / "Mixdown"; song.mkdir(parents=True)
+    monkeypatch.setattr(config, "bounce_dir", lambda: bounces)
+    monkeypatch.setattr(export, "_search_roots", lambda: [tmp_path / "Documents"])
+    monkeypatch.setattr(export.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(export, "_session_name", lambda: "New Song")
+    clicks = []
+    monkeypatch.setattr(studio_app, "click_menu", lambda path: path)
+    monkeypatch.setattr(studio_app, "key", lambda k: k)
+    monkeypatch.setattr(studio_app, "answer_clipping_warning", lambda: clicks.append(1) or None)
+
+    def render():
+        _t.sleep(1.0)
+        (song / "New Song.wav").write_bytes(b"RIFF" + b"\0" * 1000)
+    threading.Thread(target=render).start()
+    out = export.export("mixdown", timeout=60, settle=0.5)
+    assert out["files"] == [str(bounces / "New Song.wav")]
+    assert (bounces / "New Song.wav").exists() and not (song / "New Song.wav").exists()
+    assert any("moved it into the bounce folder" in n for n in out["notes"])
+    assert clicks  # it looked for the clipping question while waiting
+
+
+def test_clipping_warning_is_answered(monkeypatch):
+    from overlord import studio_app
+    clicked = []
+    monkeypatch.setattr(studio_app, "dialogs", lambda: [
+        {"window": 1, "container": 1, "text": "Studio Pro - New Song", "buttons": []},
+        {"window": 2, "container": 1, "text": "Clipping occurred during export. Do you want to export anyway?",
+         "buttons": ["Cancel", "Export"]}])
+    monkeypatch.setattr(studio_app, "click_button", lambda w, c, b: clicked.append((w, c, b)))
+    assert "Export" in studio_app.answer_clipping_warning()
+    assert clicked == [(2, 1, "Export")]
+    monkeypatch.setattr(studio_app, "dialogs", lambda: [
+        {"window": 2, "container": 1, "text": "Save changes to New Song?", "buttons": ["Cancel", "Don't Save", "Save"]}])
+    clicked.clear()
+    assert studio_app.answer_clipping_warning() is None and not clicked
+
+
+def test_export_search_leaves_song_media_alone(tmp_path, monkeypatch):
+    from overlord import config, export
+    import time as _t
+    bounces = tmp_path / "Bounces"; bounces.mkdir()
+    media = tmp_path / "Documents" / "New Song" / "Media"; media.mkdir(parents=True)
+    mix = tmp_path / "Documents" / "New Song" / "Mixdown"; mix.mkdir(parents=True)
+    monkeypatch.setattr(config, "bounce_dir", lambda: bounces)
+    monkeypatch.setattr(export, "_search_roots", lambda: [tmp_path / "Documents"])
+    monkeypatch.setattr(export.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    started = _t.time()
+    (media / "Guitar Freeze.wav").write_bytes(b"x"); (mix / "Take.wav").write_bytes(b"x")
+    found = export._find_elsewhere(started, bounces, "New Song")
+    assert [p.name for p in found] == ["Take.wav"]

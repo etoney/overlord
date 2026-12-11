@@ -87,6 +87,8 @@ class MixJob:
     def _bounce(self, label: str) -> str:
         self._say(f"exporting ({label}) - The Master and the Servants listen while it renders")
         out = export.export("mixdown", timeout=1200)
+        for note in out.get("notes", []):
+            self._say(note)
         path = out["files"][-1]
         self._say(f"bounce ready: {Path(path).name} ({out['seconds']} s)")
         return path

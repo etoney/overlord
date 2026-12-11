@@ -160,3 +160,73 @@ def windows() -> list[str]:
     name = process_name()
     out = osascript(f'tell application "System Events" to tell process {_q(name)} to get name of every window')
     return [w.strip() for w in out.split(", ") if w.strip() and w.strip() != "missing value"]
+
+
+_DIALOG_SCRIPT = '''
+set out to ""
+tell application "System Events" to tell process {proc}
+    set wi to 0
+    repeat with w in windows
+        set wi to wi + 1
+        set conts to {{w}}
+        try
+            set conts to conts & (sheets of w)
+        end try
+        set ci to 0
+        repeat with c in conts
+            set ci to ci + 1
+            set txt to ""
+            try
+                repeat with t in (static texts of c)
+                    set txt to txt & (value of t as text) & " "
+                end repeat
+            end try
+            set btns to ""
+            try
+                repeat with b in (buttons of c)
+                    set btns to btns & (name of b as text) & "|"
+                end repeat
+            end try
+            set out to out & wi & tab & ci & tab & txt & tab & btns & linefeed
+        end repeat
+    end repeat
+end tell
+return out
+'''
+
+
+def dialogs() -> list[dict]:
+    """Every window and sheet of Studio Pro with its text and button names."""
+    name = process_name()
+    out = osascript(_DIALOG_SCRIPT.format(proc=_q(name)))
+    found = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 4:
+            continue
+        found.append({"window": int(parts[0]), "container": int(parts[1]), "text": parts[2].strip(),
+                      "buttons": [b for b in parts[3].split("|") if b and b != "missing value"]})
+    return found
+
+
+def click_button(window: int, container: int, button: str) -> None:
+    name = process_name()
+    target = f"window {window}" if container == 1 else f"sheet {container - 1} of window {window}"
+    osascript(f'tell application "System Events" to tell process {_q(name)} to click button {_q(button)} of {target}')
+
+
+# Studio Pro warns after rendering that the mix clipped and asks whether to export anyway.
+# Overlord only ever answers that one question, and only with "go on".
+CLIP_WORDS = ("clip",)
+GO_ON_BUTTONS = ("Export", "Export Anyway", "Yes", "OK", "Continue", "Proceed")
+
+
+def answer_clipping_warning() -> str | None:
+    for d in dialogs():
+        if not any(w in d["text"].lower() for w in CLIP_WORDS):
+            continue
+        for b in GO_ON_BUTTONS:
+            if b in d["buttons"]:
+                click_button(d["window"], d["container"], b)
+                return f"answered Studio Pro's clipping warning with '{b}'"
+    return None
