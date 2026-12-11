@@ -25,9 +25,9 @@ def studio():
 def test_lcd_and_state(studio):
     snap = studio.surface.snapshot()
     assert snap["strips"][0]["name"] == "Kick"
-    assert snap["strips"][2]["name"] == "Overhe"
-    assert snap["strips"][0]["display"] == "<C>"
-    assert snap["strips"][3]["fader"] == pytest.approx(0.5, abs=1e-3)
+    assert snap["strips"][2]["name"] == "Overhea"
+    assert snap["strips"][0]["display"] == "-1.0"  # overview shows volumes
+    assert snap["strips"][3]["fader"] == pytest.approx(0.76, abs=1e-3)
 
 
 def test_handshake_reply():
@@ -91,15 +91,30 @@ def test_mute_toggle(studio):
     assert m.set_button("mute", strip, False) is False
 
 
-def test_set_pan_closed_loop(studio):
+def test_set_pan_via_pan_focus(studio):
     m = Mixer(studio.surface)
+    m.set_button("select", 6, True)  # user had track 7 selected
     res = m.set_pan(m.resolve("5"), -60)
     assert res["within_tolerance"], res
     assert studio.pans[4] == -60
+    assert studio.view == "overview"  # back to names afterwards
+    assert studio.selected == 6  # old selection restored
+    assert m.names()[0] == "Kick"
     with pytest.raises(LookupError, match="ambiguous"):
         m.resolve("Rhythm R")  # both rhythm tracks show as "Rhythm"
-    res = m.set_pan(m.resolve("6"), 37)
+    m.set_pan(m.resolve("6"), 37)
     assert abs(studio.pans[5] - 37) <= 1
+    m.set_pan(m.resolve("6"), 0)
+    assert studio.pans[5] == 0
+
+
+def test_find_track_from_pan_focus(studio):
+    m = Mixer(studio.surface)
+    m.set_button("select", 0, True)
+    m.set_knob_mode("pan_focus")
+    assert m.view() == "pan_focus"
+    assert m.resolve("Bass") == 3  # switches back to the overview to read names
+    assert studio.view == "overview"
 
 
 def test_parsers():

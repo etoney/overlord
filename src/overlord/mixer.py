@@ -107,14 +107,53 @@ class Mixer:
                 return p0 + (p1 - p0) * (db - d0) / (d1 - d0)
         return curve[-1][0]
 
-    # -------------------------------------------------------------- tracks
+    # ----------------------------------------------------------- display views
+    # Studio Pro's Mackie layouts (see its manual, "Mackie Control Support"):
+    #   Pan Overview - top row track names, bottom row volumes, knobs = each track's pan
+    #   Pan Focus    - knobs = selected track's pan parameters ("Pan L/R" on knob 1),
+    #                  last strip shows the selected track's name
+    #   Plug-in      - Control Link: only parameters the user has mapped appear
+    # Pressing Pan toggles Overview <-> Focus.
+    def view(self) -> str:
+        names, values = self.s.lcd_cells(0), self.s.lcd_cells(1)
+        if names[0].lower().startswith("pan"):
+            return "pan_focus"
+        if any(n for n in names) and any(parse_number(v) is not None for n, v in zip(names, values) if n):
+            return "pan_overview"
+        if any(n for n in names) and not any(values):
+            return "plugin_or_send"
+        return "unknown"
+
+    def _press_and_wait(self, button: str) -> None:
+        t = time.time()
+        self.s.press_named(button)
+        if not self.s.wait_display(t, 1.0):
+            self.s.wait_quiet()
+
+    def ensure_overview(self) -> None:
+        for _ in range(3):
+            v = self.view()
+            if v == "pan_overview":
+                self.knob_mode = "pan"
+                return
+            self._press_and_wait("assign_pan")
+        if self.view() != "pan_overview":
+            raise RuntimeError(f"couldn't get Studio Pro's surface back to the track overview (display: {self.s.state.lcd})")
+
     def set_knob_mode(self, mode: str) -> None:
         mode = mode.lower()
+        if mode == "pan":
+            self.ensure_overview()
+            return
+        if mode == "pan_focus":
+            self.ensure_overview()
+            self._press_and_wait("assign_pan")
+            self.knob_mode = "pan_focus"
+            return
         if mode not in KNOB_MODES:
-            raise ValueError(f"knob mode must be one of {sorted(KNOB_MODES)}")
-        self.s.press_named(KNOB_MODES[mode])
+            raise ValueError(f"knob mode must be one of {sorted(KNOB_MODES) + ['pan_focus']}")
+        self._press_and_wait(KNOB_MODES[mode])
         self.knob_mode = mode
-        self.s.wait_quiet()
 
     def names(self) -> list[str]:
         return self.s.lcd_cells(0)
@@ -122,8 +161,9 @@ class Mixer:
     def _bank(self, direction: str) -> bool:
         """Press bank left/right; True if the display changed."""
         before = self.s.state.lcd[0]
+        t = time.time()
         self.s.press_named(f"bank_{direction}")
-        self.s.wait_quiet(0.2, 2.0)
+        self.s.wait_display(t, 1.0)
         return self.s.state.lcd[0] != before
 
     @staticmethod
@@ -159,8 +199,8 @@ class Mixer:
 
     def find_track(self, wanted: str, max_banks: int = 32) -> int:
         """Bank the surface until `wanted` is on a strip; returns strip 0-7."""
-        if self.knob_mode not in ("pan", None):
-            self.set_knob_mode("pan")  # top row shows track names in pan mode
+        if self.view() != "pan_overview":
+            self.ensure_overview()  # top row shows track names only in the overview
         hit = self._match(wanted)
         if hit is not None:
             return hit
@@ -249,13 +289,14 @@ class Mixer:
         per_tick = None
         ticks = 1 if target > current else -1
         for _ in range(max_rounds):
-            if abs(target - current) <= tolerance:
+            if abs(target - current) <= tolerance or (per_tick and abs(target - current) <= per_tick / 2):
                 break
             if per_tick:
                 ticks = round((target - current) / per_tick)
                 ticks = max(-64, min(64, ticks)) or (1 if target > current else -1)
+            t = time.time()
             self.s.turn_knob(strip, ticks)
-            self.s.wait_quiet(0.12, 1.0)
+            self.s.wait_display(t, 1.0)
             new = parser(self.read_value(strip))
             history.append((ticks, new))
             if new is None:
@@ -273,12 +314,31 @@ class Mixer:
                 "within_tolerance": current is not None and abs(target - current) <= tolerance}
 
     def set_pan(self, strip: int, pan: float) -> dict:
-        """pan: -100 (left) .. 0 (center) .. +100 (right)."""
-        if self.knob_mode != "pan":
-            self.set_knob_mode("pan")
-        if parse_pan(self.read_value(strip)) is None:
-            raise RuntimeError(f"can't read the pan display ('{self.read_value(strip)}')")
-        return self.set_knob_to(strip, max(-100, min(100, pan)), parser=parse_pan, tolerance=1)
+        """pan: -100 (left) .. 0 (center) .. +100 (right).
+
+        Select the track, switch to Pan Focus where knob 1 is its pan with a readout,
+        turn it to the target, then go back to the overview and the old selection."""
+        self.ensure_overview()
+        name = self.names()[strip]
+        previous = next((s.index for s in self.s.state.strips if s.select), None)
+        self.set_button("select", strip, True)
+        self._press_and_wait("assign_pan")
+        if self.view() != "pan_focus":
+            self.ensure_overview()
+            raise RuntimeError(f"Pan Focus didn't open (display: {self.s.state.lcd})")
+        focused = self.s.lcd_cells(0)[STRIPS - 1]
+        try:
+            if focused and name and _norm(focused)[:5] != _norm(name)[:5]:
+                raise RuntimeError(f"Pan Focus shows '{focused}', expected '{name}'")
+            if parse_pan(self.read_value(0)) is None:
+                raise RuntimeError(f"can't read the pan display ('{self.read_value(0)}')")
+            result = self.set_knob_to(0, max(-100, min(100, pan)), parser=parse_pan, tolerance=1)
+        finally:
+            self.ensure_overview()
+            if previous is not None and previous != strip:
+                self.set_button("select", previous, True)
+        result.update({"strip": strip + 1, "track": name})
+        return result
 
     def refresh(self) -> None:
         """Make Studio Pro resend names/faders by banking away and back."""

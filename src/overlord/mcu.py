@@ -329,6 +329,29 @@ class MCUSurface:
                 return
             time.sleep(0.03)
 
+    def wait_display(self, since: float, timeout: float = 1.0, settle: float = 0.12) -> bool:
+        """Wait for an LCD update after `since` (Studio Pro redraws a moment late).
+        Returns True if the display changed."""
+        end = time.time() + timeout
+        while time.time() < end:
+            with self.lock:
+                changed = self.state.lcd_changed
+            if changed > since:
+                # let the rest of the redraw arrive
+                while time.time() < end:
+                    with self.lock:
+                        last = self.state.lcd_changed
+                    if time.time() - last >= settle:
+                        return True
+                    time.sleep(0.02)
+                return True
+            time.sleep(0.02)
+        return False
+
+    def push_knob(self, strip: int) -> None:
+        """Press a v-pot. In Studio Pro this resets the parameter to its default."""
+        self.press(strip_button(VPOT_PUSH, strip))
+
     def snapshot(self) -> dict:
         with self.lock:
             names = self.lcd_cells(0)

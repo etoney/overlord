@@ -36,9 +36,12 @@ compare_to_reference (or analyze_audio) -> adjust -> repeat. Make small moves
 - Ask before recording, before exporting over a file the user cares about,
   and before menu commands that delete or overwrite. Suggest saving the song
   (press_keys cmd+s) before a big batch of changes.
-- Plugin parameters: knob_mode 'plugin' with the track selected maps the
-  selected channel's insert parameters to the 8 knobs; read their names and
-  values with get_mixer (name/display rows) and use set_knob_value.
+- Studio Pro's display lags ~0.2 s; tools wait for it.
+- In the normal 'pan' overview the display's bottom row shows each track's
+  VOLUME, while the knobs pan each track. set_pan handles pan with a readout.
+- Plugin parameters: knob_mode 'plugin' is Studio Pro's Control Link mode; only
+  parameters the user has mapped show up. Read them with get_mixer and set them
+  with set_knob_value, then go back to knob_mode 'pan'.
 """
 
 Track = Annotated[str, Field(description="Track name as shown in Studio Pro (partial is fine), a strip number 1-8, or 'master'")]
@@ -184,19 +187,39 @@ def build_server():
         state = m.set_button(switch, strip, on)
         return {"track": m.names()[strip], "strip": strip + 1, switch: state}
 
-    @app.tool(description="Choose what the 8 knobs control: pan, send, plugin (inserts of the selected track), eq, track, instrument.")
+    @app.tool(description=(
+        "Choose what the 8 knobs control (Studio Pro's Mackie modes): "
+        "pan = track overview (names + volumes on the display, knobs pan each track); "
+        "pan_focus = the selected track's pan parameters; "
+        "send = sends (press again to switch between the selected channel's sends and send slot 1-8 on all channels); "
+        "plugin = Control Link (only parameters mapped in Studio Pro appear); "
+        "track = selected track's settings; eq = bypass inserts 1-8 of the selected channel. "
+        "Return to 'pan' when done so track names show again."))
     @_blocking
-    def knob_mode(mode: Literal["pan", "send", "plugin", "eq", "track", "instrument"]) -> dict:
+    def knob_mode(mode: Literal["pan", "pan_focus", "send", "plugin", "eq", "track"]) -> dict:
         s, m = _need_surface()
         m.set_knob_mode(mode)
-        return {"knob_mode": mode, "names": s.lcd_cells(0), "values": s.lcd_cells(1)}
+        return {"knob_mode": mode, "view": m.view(), "names": s.lcd_cells(0), "values": s.lcd_cells(1)}
+
+    @app.tool(description="Press a knob (strip 1-8): Studio Pro resets that parameter to its default (e.g. pan to center).")
+    @_blocking
+    def reset_knob(strip: Annotated[int, Field(ge=1, le=8)]) -> dict:
+        import time as _t
+        s, _ = _need_surface()
+        t = _t.time()
+        s.push_knob(strip - 1)
+        s.wait_display(t, 1.0)
+        return {"strip": strip, "name": s.lcd_cells(0)[strip - 1], "display": s.lcd_cells(1)[strip - 1]}
 
     @app.tool(description="Turn one knob (strip 1-8) by relative ticks; returns what the display shows afterwards.")
     @_blocking
     def turn_knob(strip: Annotated[int, Field(ge=1, le=8)], ticks: Annotated[int, Field(ge=-200, le=200)]) -> dict:
+        import time as _t
         s, _ = _need_surface()
+        t = _t.time()
         s.turn_knob(strip - 1, ticks)
-        s.wait_quiet()
+        if ticks:
+            s.wait_display(t, 1.0)
         return {"strip": strip, "name": s.lcd_cells(0)[strip - 1], "display": s.lcd_cells(1)[strip - 1]}
 
     @app.tool(description="Turn a knob until its display reads the target number (e.g. a plugin threshold of -18). Works for any knob mode whose display shows a number.")
