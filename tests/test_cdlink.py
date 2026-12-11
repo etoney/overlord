@@ -114,3 +114,47 @@ def test_ambiguous_target(link):
     c, _ = link
     with pytest.raises(LookupError, match="several"):
         c.find("servant")
+
+
+class FakeMasterHub(FakeHub):
+    """Adds a Master 1.18 that answers Overlord's query and commands."""
+
+    def serve(self):
+        conn, _ = self.srv.accept()
+        stage = {"v": "prescribed"}
+        conn.sendall(encode({"type": "status", "from": "mst", "kind": "master", "to": "*", "protocol": 1, "name": "The Master"}))
+        for m in self.frames(conn):
+            self.received.append(m)
+            if m["type"] == "hello":
+                conn.sendall(encode({"type": "status", "from": "mst", "kind": "master", "to": m["from"], "protocol": 1, "name": "The Master"}))
+            elif m["type"] == "master-query" and m["to"] == "mst":
+                conn.sendall(encode({"type": "master-report", "from": "mst", "kind": "master", "to": m["from"], "protocol": 1,
+                                     "report": {"stage": stage["v"], "next_step": "APPLY", "genres": [1], "heard": {"lufs": -10.3, "bands": [1, 2]}}}))
+            elif m["type"] == "master-command" and m["to"] == "mst":
+                ok = m["command"] == "apply"
+                if ok:
+                    stage["v"] = "applied"
+                conn.sendall(encode({"type": "master-result", "from": "mst", "kind": "master", "to": m["from"], "protocol": 1,
+                                     "command": m["command"], "ok": ok, **({} if ok else {"error": "REFINE comes after APPLY"}),
+                                     "report": {"stage": stage["v"]}}))
+
+
+def test_master_query_and_steps():
+    hub = FakeMasterHub()
+    c = CDLink(port=hub.port)
+    c.start()
+    end = time.time() + 3
+    while not c.connected and time.time() < end:
+        time.sleep(0.05)
+    c.refresh(0.3)
+    try:
+        rep = c.master_report()
+        assert rep["stage"] == "prescribed" and rep["next_step"] == "APPLY"
+        res = c.master_command("refine")
+        assert not res["ok"] and "after APPLY" in res["error"]
+        res = c.master_command("apply")
+        assert res["ok"] and res["report"]["stage"] == "applied"
+        with pytest.raises(ValueError):
+            c.master_command("summon")
+    finally:
+        c.stop()

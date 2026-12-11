@@ -80,6 +80,7 @@ class CDLink:
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
         self.replies: dict[str, dict] = {}  # last "applied" per peer id
+        self.master_replies: dict[str, dict] = {}  # last master-report / master-result
         self.sock: socket.socket | None = None
         self.connected = False
         self.last_error: str | None = None
@@ -163,6 +164,10 @@ class CDLink:
         if not pid or kind == "overlord":
             return
         with self.lock:
+            if mtype in ("master-report", "master-result") and to == self.id:
+                self.master_replies[mtype] = m
+                self.changed.notify_all()
+                return
             if mtype == "bye":
                 self.peers.pop(pid, None)
             elif mtype in ("status", "applied"):
@@ -243,3 +248,38 @@ class CDLink:
             out["ignored"] = ignored
             out["note"] = "Some settings were kept: the plugin locks them (e.g. a LOCK switch) or doesn't have them."
         return out
+
+    # ------------------------------------------------------------- The Master
+    MASTER_COMMANDS = ("prescribe", "update", "apply", "refine", "measure-again", "start-over", "genre", "output", "listen")
+
+    def _master(self) -> Peer:
+        masters = [p for p in self.plugins() if p.kind == "master"]
+        if not masters:
+            raise LookupError("The Master isn't open in the session (or is older than 1.18.0, which added Overlord support).")
+        return masters[0]
+
+    def _ask_master(self, msg: dict, reply_type: str, timeout: float) -> dict:
+        master = self._master()
+        with self.lock:
+            self.master_replies.pop(reply_type, None)
+        self.send(msg, to=master.id)
+        end = time.time() + timeout
+        with self.lock:
+            while reply_type not in self.master_replies and time.time() < end:
+                self.changed.wait(timeout=0.1)
+            reply = self.master_replies.get(reply_type)
+        if reply is None:
+            raise TimeoutError("The Master didn't answer. It needs version 1.18.0 or newer for Overlord.")
+        return reply
+
+    def master_report(self, timeout: float = 3.0) -> dict:
+        return self._ask_master({"type": "master-query"}, "master-report", timeout).get("report", {})
+
+    def master_command(self, command: str, value: str = "", timeout: float = 90.0) -> dict:
+        if command not in self.MASTER_COMMANDS:
+            raise ValueError(f"command must be one of {self.MASTER_COMMANDS}")
+        msg = {"type": "master-command", "command": command}
+        if value:
+            msg["value"] = value
+        reply = self._ask_master(msg, "master-result", timeout)
+        return {"command": command, "ok": bool(reply.get("ok")), "error": reply.get("error"), "report": reply.get("report", {})}

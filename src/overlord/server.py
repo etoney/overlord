@@ -39,6 +39,11 @@ compare_to_reference (or analyze_audio) -> adjust -> repeat. Make small moves
 - Studio Pro's display lags ~0.2 s; tools wait for it.
 - In the normal 'pan' overview the display's bottom row shows each track's
   VOLUME, while the knobs pan each track. set_pan handles pan with a readout.
+- Castle Danger plugins (The Master, The Servant, Dominatrix...): use
+  linked_plugins / set_plugin and master_report / master_step. The Master's
+  workflow: Servants on every track -> measure-again -> play the whole song
+  (transport play) -> master_step prescribe -> show the user the plan -> with
+  their OK master_step apply -> play again -> refine.
 - Plugin parameters: knob_mode 'plugin' is Studio Pro's Control Link mode; only
   parameters the user has mapped show up. Read them with get_mixer and set them
   with set_knob_value, then go back to knob_mode 'pan'.
@@ -311,6 +316,45 @@ def build_server():
         if not params:
             raise ValueError("give at least one parameter")
         return cd.set_params(target, params, note=note or "Set by Overlord")
+
+    @app.tool(description=(
+        "The Master's report (needs The Master 1.18+ on the master bus): stage and next step "
+        "(PLAY YOUR SONG / PRESCRIBE / APPLY / REFINE / UPDATE), the genre it compares with, score and FIX/CHECK/GOOD "
+        "items, measurements, the prescription (master bus plugins, every track plan with reasons), bus/track status "
+        "and the change log. Set brief=false for every measurement."))
+    @_blocking
+    def master_report(brief: bool = True) -> dict:
+        if cd is None:
+            raise RuntimeError("Castle Danger Link is off")
+        rep = cd.master_report()
+        if brief:
+            rep.pop("genres", None)
+            for k in ("heard", "heard_after"):
+                if isinstance(rep.get(k), dict):
+                    rep[k] = {x: v for x, v in rep[k].items() if x not in ("swing", "levelSwing", "swingSpread", "analyzerVersion")}
+            if isinstance(rep.get("prescription"), dict):
+                rep["prescription"].pop("made_from", None)
+        return rep
+
+    @app.tool(description=(
+        "Run one of The Master's steps exactly like its buttons: prescribe (needs 20+ s of the song played with The "
+        "Servants listening), apply (sends the prescription to the plugins), refine (after a play-through), update "
+        "(plugins changed since the prescription), measure-again, start-over (every Mix System plugin back to neutral!), "
+        "genre (value: genre name/id or auto), output (value -6 or -1), listen (value on/off). apply, refine, update and "
+        "start-over change the user's plugins: get the user's OK first, then report what changed and why from the result."))
+    @_blocking
+    def master_step(command: Literal["prescribe", "update", "apply", "refine", "measure-again", "start-over", "genre", "output", "listen"],
+                    value: str = "") -> dict:
+        if cd is None:
+            raise RuntimeError("Castle Danger Link is off")
+        res = cd.master_command(command, value)
+        rep = res.get("report") or {}
+        res["report"] = {k: rep.get(k) for k in ("stage", "next_step", "compared_with", "update_pending", "output", "genre_choice", "what_i_changed") if k in rep}
+        if isinstance(rep.get("report"), dict):
+            res["report"]["score"] = rep["report"].get("score")
+        if isinstance(rep.get("report_after"), dict):
+            res["report"]["score_after"] = rep["report_after"].get("score")
+        return res
 
     # ---------------------------------------------------- Studio Pro app
     @app.tool(description="List a Studio Pro menu's items, e.g. ['Song'] or ['Song','Export']. Empty list returns the menu bar.")

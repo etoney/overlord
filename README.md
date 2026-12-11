@@ -15,7 +15,9 @@ clicking around the screen:
 
 - **Castle Danger plugins**: joins the Castle Danger Link the Mix System plugins already share,
   so Claude can read and set The Servant and the other plugins directly, in real units, on
-  any track (REBEL and LOCK are respected).
+  any track (REBEL and LOCK are respected). With The Master 1.18 or newer, Claude can read The
+  Master's report and prescription and run its steps (PRESCRIBE, APPLY, REFINE, UPDATE) for you,
+  with your OK before anything changes.
 
 Claude can't hear. It mixes the way an engineer with a meter bridge would: change something, bounce,
 measure against a reference, adjust. Your ears make the final call.
