@@ -144,31 +144,46 @@ class MixJob:
         if no_servant:
             self._say(f"not linked: {', '.join(no_servant)}")
 
-        # references -> profile. Each subfolder of References is its own profile, named after it
-        # (References/Godsmack -> "Godsmack"); a new subfolder never adds to another profile.
-        # Songs loose in References (no subfolders) make the "Overlord References" profile, as before.
+        # references -> profiles, before anything else: every subfolder of References is a profile named
+        # after it (References/Earshot -> "Earshot"). Each one is synced (new songs linked in) and measured
+        # first; then the run aims at the one asked for. Songs loose in References (no subfolders) make
+        # "Overlord References", as before. A subfolder never adds songs to another profile.
         folder = Path(references).expanduser() if references else DEFAULT_REFS
         exts = AUDIO_EXTENSIONS | {".mp3", ".m4a", ".ogg", ".aac"}
-        songs_in = lambda d: sorted(p for p in d.glob("*") if p.is_file() and p.suffix.lower() in exts) if d.is_dir() else []
-        subs = sorted(d for d in folder.iterdir() if d.is_dir() and not d.name.startswith(".")) if folder.is_dir() else []
-        name = profile
-        if profile and (folder / profile).is_dir():
-            folder = folder / profile
-        elif not profile and subs:
-            have = [d.name for d in subs if songs_in(d)]
-            raise RuntimeError("Which profile? References has these subfolders: " + ", ".join(have)
+        def songs_in(d: Path) -> list[Path]:
+            return sorted(p for p in d.glob("*") if p.is_file() and p.suffix.lower() in exts) if d.is_dir() else []
+        subs = [d for d in sorted(folder.iterdir()) if d.is_dir() and not d.name.startswith(".") and songs_in(d)] \
+            if folder.is_dir() else []
+        loose = songs_in(folder)
+        sets: dict[str, list[Path]] = {d.name: songs_in(d) for d in subs}
+        if loose and not subs:
+            sets["Overlord References"] = loose
+        elif loose:
+            self._say(f"{len(loose)} song(s) loose in {folder} are left out: put them in a subfolder to make them a profile")
+        for pname, songs in sets.items():
+            self._say(f"profile '{pname}': syncing {len(songs)} reference song(s)")
+            self._master("make-profile", pname, songs=[str(p) for p in songs])
+        for pname, songs in sets.items():
+            self._wait_profile(pname, len(songs))
+        known = {p.get("name", "").lower(): p.get("name") for p in self.cd.master_report().get("my_profiles", [])}
+        name = None
+        if profile:
+            name = known.get(profile.lower()) or next((n for n in sets if n.lower() == profile.lower()), None)
+            if name is None:
+                raise RuntimeError(f"No profile called '{profile}'. Profiles: " + ", ".join(sorted(known.values()))
+                                   + f". To make one, put its songs in {folder / profile}.")
+        elif len(sets) == 1:
+            name = next(iter(sets))
+        elif sets:
+            raise RuntimeError("Which profile? " + ", ".join(sorted(known.values()))
                                + ". Run mix_it again with profile_name set to one of them.")
-        elif profile and subs and not (folder / profile).is_dir() and not any(p.get("name") == profile for p in rep.get("my_profiles", [])):
-            raise RuntimeError(f"No subfolder '{profile}' in {folder} and no profile by that name in The Master. "
-                               "Make the subfolder and put the reference songs in it.")
-        self.refs = songs_in(folder) if (folder != DEFAULT_REFS or not subs) else []
-        if name or self.refs:
-            name = name or "Overlord References"
-            if self.refs:
-                self._say(f"building profile '{name}' from {len(self.refs)} reference song(s) in {folder}")
-                self._master("make-profile", name, songs=[str(p) for p in self.refs])
-                self._wait_profile(name, len(self.refs))
+        self.refs = sets.get(name, []) if name else []
+        if name:
             self._master("genre", name)
+            got = self.cd.master_report()
+            if (got.get("compared_with") or "").lower() != name.lower():
+                raise RuntimeError(f"The Master didn't take profile '{name}' (it's comparing with "
+                                   f"'{got.get('compared_with')}'). Nothing was changed: check the profile in The Master's genre menu.")
             self._say(f"aiming at profile '{name}'")
         else:
             self._say("no references found: The Master keeps its current genre")

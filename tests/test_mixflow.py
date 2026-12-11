@@ -26,6 +26,8 @@ class MasterHub:
         self.commands = []
         self.extras = []
         self.faders_done = False
+        self.genre = "Rock"
+        self.broken = set()   # profiles The Master lists but won't take (like the Earshot bug)
         self.stage = "not prescribed"
         self.profiles = []
         threading.Thread(target=self.serve, daemon=True).start()
@@ -44,7 +46,7 @@ class MasterHub:
                 yield json.loads(buf[8:8 + size]); buf = buf[8 + size:]
 
     def report(self):
-        return {"stage": self.stage, "next_step": "APPLY", "compared_with": "Refs", "my_profiles": self.profiles,
+        return {"stage": self.stage, "next_step": "APPLY", "compared_with": self.genre, "my_profiles": self.profiles,
                 "report": {"score": 60, "items": [{"type": "FIX", "title": "DIGITAL CLIPPING"}]},
                 "master_bus_status": [{"plugin": "Dominatrix", "linked": True}],
                 "your_tracks": [{"track": "Drums", "plugin": "The Servant", "linked": True}],
@@ -71,7 +73,10 @@ class MasterHub:
                 if cmd == "faders-done":
                     self.faders_done = True
                 if cmd == "make-profile":
-                    self.profiles = [{"name": m["value"], "songs_measured": len(m["songs"]), "songs_unreadable": 0}]
+                    self.profiles = [p for p in self.profiles if p["name"] != m["value"]] + \
+                        [{"name": m["value"], "songs_measured": len(m["songs"]), "songs_unreadable": 0}]
+                if cmd == "genre" and m["value"] not in self.broken:
+                    self.genre = m["value"]
                 self.stage = {"prescribe": "prescribed", "apply": "applied", "start-over": "not prescribed"}.get(cmd, self.stage)
                 send({"type": "master-result", "to": m["from"], "command": cmd, "ok": True, "report": self.report()})
 
@@ -114,10 +119,11 @@ def test_plan_then_apply(setup):
     job = mixflow.MixJob(cd)
     with pytest.raises(RuntimeError):
         job.start("apply", None, None)  # nothing planned yet
-    job.start("plan", str(refs), "Refs")
+    job.start("plan", str(refs), None)
     st = wait(job)
     assert st["state"] == "waiting_for_approval", st
     assert hub.commands == ["make-profile", "genre", "start-over", "prescribe"]
+    assert hub.extras[0]["value"] == "Overlord References"   # loose songs, no subfolders
     r = st["result"]
     assert r["tracks"][0]["plan"] == "TRIM -3.0" and "tone_vs_references_db" in r["before_vs_references"]
     assert n["i"] == 1  # one listening export
@@ -134,7 +140,7 @@ def test_balance_faders_move_before_apply(setup):
     job = mixflow.MixJob(cd, lambda moves: moved.append(moves) or {"moved": [m["track"] for m in moves],
                                                                   "faders": [{"channel": "Drums", "from_db": -10.0, "to_db": -13.0, "tracks": ["Drums"]}],
                                                                   "skipped": []})
-    job.start("plan", str(refs), "Refs")
+    job.start("plan", str(refs), None)
     st = wait(job)
     assert st["result"]["balance_faders"] == [{"track": "Drums", "role": "Drums", "fader_change_db": -3.0}]
     job.start("apply", None, None)
@@ -159,8 +165,23 @@ def test_profiles_from_subfolders(setup):
     job.start("plan", str(refs), "Caged Elephant")
     st = wait(job)
     assert st["state"] == "waiting_for_approval", st
-    i = hub.commands.index("make-profile")
-    assert hub.extras[i]["value"] == "Caged Elephant" and [Path(s).name for s in hub.extras[i]["songs"]] == ["Caged Elephant.wav"]
+    made = {hub.extras[i]["value"]: [Path(s).name for s in hub.extras[i]["songs"]] for i, c in enumerate(hub.commands) if c == "make-profile"}
+    assert made["Caged Elephant"] == ["Caged Elephant.wav"] and made["Godsmack"] == ["Godsmack.wav"]   # every subfolder synced first
+    assert hub.commands.index("genre") > max(i for i, c in enumerate(hub.commands) if c == "make-profile")
+    assert hub.genre == "Caged Elephant"
+
+
+def test_stops_if_the_master_wont_take_the_profile(setup):
+    cd, hub, refs, n = setup
+    (refs / "ref.wav").unlink()
+    d = refs / "Earshot"; d.mkdir()
+    write_wav(d / "wait.wav", np.random.default_rng(5).normal(0, 0.1, (FS * 5, 2)).astype(np.float32), FS)
+    hub.broken = {"Earshot"}
+    job = mixflow.MixJob(cd)
+    job.start("plan", str(refs), "earshot")   # any case
+    st = wait(job, ("failed", "waiting_for_approval"))
+    assert st["state"] == "failed" and "didn't take profile 'Earshot'" in st["error"]
+    assert "start-over" not in hub.commands   # nothing changed
 
 
 def test_refuses_without_new_master(setup, monkeypatch):
