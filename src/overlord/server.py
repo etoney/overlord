@@ -89,7 +89,15 @@ def build_server():
     @_blocking
     def overlord_status() -> dict:
         state = surface.state if surface else None
+        warning = None
+        if link and link.description.startswith("virtual"):
+            names = link.ports().get("inputs", [])
+            if sum(1 for n in names if n == link.description.split("'")[1]) > 1:
+                warning = ("More than one Overlord is running (the Claude app can start one per window or "
+                           "session), so Studio Pro may be connected to a different copy. Use the IAC buses "
+                           "'Overlord In' / 'Overlord Out' (see README: Always-on MIDI); Overlord picks them up automatically.")
         return {
+            "warning": warning,
             "version": __version__,
             "midi": link.description if link else None,
             "midi_error": link.error if link else None,

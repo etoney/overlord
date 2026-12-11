@@ -44,6 +44,14 @@ class MidiLink:
             self.midi_in.ignore_types(sysex=False, timing=True, active_sense=True)
             self.midi_out = rtmidi.MidiOut(name="Overlord")
 
+            if not (in_name or out_name):
+                # Prefer the permanent IAC buses when they exist: every running copy of
+                # Overlord can share them, so Studio Pro can't pick the "wrong" one.
+                ins = [p for p in self.midi_in.get_ports() if "overlord in" in p.lower()]
+                outs = [p for p in self.midi_out.get_ports() if "overlord out" in p.lower()]
+                if ins and outs:
+                    in_name, out_name = "Overlord In", "Overlord Out"
+
             if in_name or out_name:
                 self._open_named(self.midi_in, in_name, "input")
                 self._open_named(self.midi_out, out_name, "output")

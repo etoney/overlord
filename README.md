@@ -106,20 +106,17 @@ Tips:
   differ early ("L Rhythm", "R Rhythm") work best.
 - Save your song before letting Claude make a batch of changes. Undo works too.
 
-## Always-on MIDI (optional)
+## Always-on MIDI (recommended)
 
-The virtual port disappears when Claude quits, so Studio Pro may lose the connection. For a permanent
-connection, use two IAC buses:
+The virtual port disappears when Claude quits, and the Claude app can run more than one copy of
+Overlord, which leaves several ports named "Overlord". Two IAC buses fix both: they always exist,
+and every copy of Overlord shares them. Overlord uses them automatically when they're there.
 
 1. Audio MIDI Setup > Window > Show MIDI Studio > double-click **IAC Driver** > tick
    "Device is online". Add two ports: `Overlord In` and `Overlord Out`.
 2. In Studio Pro's Mackie Control device: **Send To: IAC Driver Overlord In**,
    **Receive From: IAC Driver Overlord Out**.
-3. Add to Overlord's entry in `claude_desktop_config.json`:
-
-```json
-"env": { "OVERLORD_MIDI_IN": "Overlord In", "OVERLORD_MIDI_OUT": "Overlord Out" }
-```
+3. Quit and reopen Claude so Overlord switches to the buses.
 
 ## Settings
 
