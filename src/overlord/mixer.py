@@ -269,7 +269,7 @@ class Mixer:
         current = getattr(self.s.state.strips[strip], kind)
         if on is None or bool(on) != current:
             self.s.press(strip_button(base, strip))
-            deadline = time.time() + 1.0
+            deadline = time.time() + 2.0  # Studio Pro can be slow to light record-arm
             target = (not current) if on is None else bool(on)
             while time.time() < deadline and getattr(self.s.state.strips[strip], kind) != target:
                 time.sleep(0.03)
