@@ -77,7 +77,7 @@ System Settings > Privacy & Security > **Accessibility** > turn on **Claude**.
 
 ### 6. Point exports at the bounce folder (one time)
 
-Open **Song > Export Mixdown** once and set the location to `~/Music/Overlord/Bounces`
+Open **Session > Export Mixdown** once and set the location to `~/Music/Overlord/Bounces`
 (WAV, 24-bit, the song's sample rate), then export. Studio Pro remembers these settings, so Claude can
 re-bounce with one command from then on. Do the same for **Export Stems** if you'll use stems.
 
@@ -94,7 +94,7 @@ tell it what dB the mixer shows (or Claude reads it off your screen). After that
 Some things to ask Claude:
 
 - "Show me the mixer."
-- "Bounce the song and compare it to `~/Music/References/song.wav`."
+- "Bounce the session and compare it to `~/Music/References/song.wav`."
 - "Pull the rhythm guitars down 1.5 dB and pan them 70 left and right."
 - "Export stems and tell me which tracks are fighting in the low mids."
 - "Select the bass, switch the knobs to plugin mode, and set the compressor threshold to -18."

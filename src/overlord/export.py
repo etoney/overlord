@@ -13,9 +13,10 @@ from pathlib import Path
 from . import config, studio_app
 from .audio_io import AUDIO_EXTENSIONS
 
+# Studio Pro 8 calls the menu "Session"; Studio One called it "Song".
 DEFAULT_MENUS = {
-    "mixdown": ["Song", "Export Mixdown"],
-    "stems": ["Song", "Export Stems"],
+    "mixdown": [["Session", "Export Mixdown"], ["Song", "Export Mixdown"]],
+    "stems": [["Session", "Export Stems"], ["Song", "Export Stems"]],
 }
 
 
@@ -47,11 +48,20 @@ def export(kind: str = "mixdown", timeout: float = 900, press_return: bool = Tru
     if kind not in DEFAULT_MENUS:
         raise ValueError("kind must be 'mixdown' or 'stems'")
     folder = config.bounce_dir()
-    menu = config.load_settings().get(f"export_{kind}_menu") or DEFAULT_MENUS[kind]
+    custom = config.load_settings().get(f"export_{kind}_menu")
+    candidates = [custom] if custom else DEFAULT_MENUS[kind]
     before = _audio_files(folder)
     started = time.time()
 
-    path = studio_app.click_menu(menu)
+    path, last_error = None, None
+    for menu in candidates:
+        try:
+            path = studio_app.click_menu(menu)
+            break
+        except studio_app.AutomationError as exc:
+            last_error = exc
+    if path is None:
+        raise last_error
     if press_return:
         time.sleep(2.0)  # let the dialog open
         studio_app.key("return")

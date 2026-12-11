@@ -74,6 +74,17 @@ def _need_surface() -> tuple[MCUSurface, Mixer]:
         msg = link.error if link and link.error else "MIDI isn't connected"
         raise RuntimeError(f"{msg}. See overlord_status for setup help.")
     if not surface.state.host_seen:
+        # Overlord may have (re)started after Studio Pro last drew the surface. Studio Pro
+        # only sends on changes, so nudge it: toggling Pan twice makes it redraw.
+        import time as _t
+        for _ in range(2):
+            surface.press_named("assign_pan")
+            _t.sleep(0.25)
+        end = _t.time() + 1.5
+        while not surface.state.host_seen and _t.time() < end:
+            _t.sleep(0.05)
+        surface.wait_quiet(0.2, 1.5)
+    if not surface.state.host_seen:
         raise RuntimeError(
             "Studio Pro hasn't talked to Overlord yet. In Studio Pro: Settings > External Devices > Add > "
             "Mackie > Control, with Receive From and Send To set to the Overlord port."
@@ -289,7 +300,7 @@ def build_server():
         return {"pressed": studio_app.key(combo), "windows": studio_app.windows()}
 
     # -------------------------------------------------------- bounce & measure
-    @app.tool(description="Bounce the song (Song > Export Mixdown, confirms the dialog) and wait for the file in the bounce folder. Returns the file and a quick analysis.")
+    @app.tool(description="Bounce the song (Session > Export Mixdown, confirms the dialog) and wait for the file in the bounce folder. Returns the file and a quick analysis.")
     @_blocking
     def export_mixdown(timeout_s: Annotated[int, Field(ge=10, le=3600)] = 900, analyze: bool = True) -> dict:
         out = export.export("mixdown", timeout=timeout_s)
@@ -298,7 +309,7 @@ def build_server():
             out["analysis"] = {k: rep[k] for k in ("loudness", "peaks", "dynamics", "notes")}
         return out
 
-    @app.tool(description="Export stems (Song > Export Stems, confirms the dialog) and wait for the files.")
+    @app.tool(description="Export stems (Session > Export Stems, confirms the dialog) and wait for the files.")
     @_blocking
     def export_stems(timeout_s: Annotated[int, Field(ge=10, le=3600)] = 1800) -> dict:
         return export.export("stems", timeout=timeout_s)
