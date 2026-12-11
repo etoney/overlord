@@ -119,6 +119,13 @@ def test_clipping_warning_is_answered(monkeypatch):
     monkeypatch.setattr(studio_app, "click_button", lambda w, c, b: clicked.append((w, c, b)))
     assert "Export" in studio_app.answer_clipping_warning()
     assert clicked == [(2, 1, "Export")]
+    # Studio Pro 8's real wording: answering Yes would DELETE the bounce. It must answer No.
+    monkeypatch.setattr(studio_app, "dialogs", lambda: [
+        {"window": 1, "container": 1, "text": "The following issues occurred during export: Before.wav: "
+         "Clipping has occurred. Do you want to delete the exported file?", "buttons": ["Yes", "No"]}])
+    clicked.clear()
+    assert "kept it" in studio_app.answer_clipping_warning()
+    assert clicked == [(1, 1, "No")]
     monkeypatch.setattr(studio_app, "dialogs", lambda: [
         {"window": 2, "container": 1, "text": "Save changes to New Song?", "buttons": ["Cancel", "Don't Save", "Save"]}])
     clicked.clear()

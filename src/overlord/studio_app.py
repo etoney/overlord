@@ -215,15 +215,25 @@ def click_button(window: int, container: int, button: str) -> None:
     osascript(f'tell application "System Events" to tell process {_q(name)} to click button {_q(button)} of {target}')
 
 
-# Studio Pro warns after rendering that the mix clipped and asks whether to export anyway.
-# Overlord only ever answers that one question, and only with "go on".
+# Studio Pro warns after rendering: "The following issues occurred during export: <file>: Clipping
+# has occurred. Do you want to delete the exported file?" [Yes] [No]. Overlord only ever answers
+# that one question, and always so the file is KEPT: "No" to deleting it. When the question is
+# worded the other way round ("export anyway?"), the go-on button. Never "Yes" to anything that
+# mentions deleting.
 CLIP_WORDS = ("clip",)
-GO_ON_BUTTONS = ("Export", "Export Anyway", "Yes", "OK", "Continue", "Proceed")
+GO_ON_BUTTONS = ("Export", "Export Anyway", "Keep", "Continue", "Proceed", "OK")
 
 
 def answer_clipping_warning() -> str | None:
     for d in dialogs():
-        if not any(w in d["text"].lower() for w in CLIP_WORDS):
+        text = d["text"].lower()
+        if not any(w in text for w in CLIP_WORDS):
+            continue
+        if "delete" in text or "remove" in text or "discard" in text:
+            for b in ("No", "Keep", "Don't Delete"):
+                if b in d["buttons"]:
+                    click_button(d["window"], d["container"], b)
+                    return f"Studio Pro said the mix clipped and asked to delete the bounce: answered '{b}' (kept it)"
             continue
         for b in GO_ON_BUTTONS:
             if b in d["buttons"]:
