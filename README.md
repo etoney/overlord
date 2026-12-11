@@ -97,6 +97,22 @@ tell it what dB the mixer shows (or Claude reads it off your screen). After that
 
 ## Using it
 
+### Hands-off: "Mix it"
+
+Put a few finished songs that sound the way you want in `~/Music/Overlord/References` (WAV, AIFF,
+FLAC or MP3), with The Master on your master bus and The Servant on every track. Then ask Claude to
+**"mix it"**. Overlord:
+
+1. builds a profile in The Master from your references and aims at it,
+2. sets every Mix System plugin to pass-through and bounces once (The Master and the Servants
+   listen while it renders, faster than real time),
+3. PRESCRIBEs and shows you the plan, with the reason for every change, and waits.
+
+Say go, and it APPLYs, bounces, REFINEs, bounces the final mix and shows you how close it got to
+your references, range by range. Nothing changes in your plugins before you say go.
+
+### Asking for anything
+
 Some things to ask Claude:
 
 - "Show me the mixer."

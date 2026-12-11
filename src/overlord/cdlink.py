@@ -254,10 +254,14 @@ class CDLink:
         return out
 
     # ------------------------------------------------------------- The Master
-    MASTER_COMMANDS = ("prescribe", "update", "apply", "refine", "measure-again", "start-over", "genre", "output", "listen")
+    MASTER_COMMANDS = ("prescribe", "update", "apply", "refine", "measure-again", "start-over", "genre", "output", "listen",
+                       "make-profile")
 
     def _master(self) -> Peer:
         masters = [p for p in self.plugins() if p.kind == "master"]
+        if not masters and self.connected:
+            self.refresh(0.5)  # ask everyone to report again before giving up
+            masters = [p for p in self.plugins() if p.kind == "master"]
         if not masters:
             raise LookupError("The Master isn't open in the session (or is older than 1.18.0, which added Overlord support).")
         return masters[0]
@@ -279,10 +283,10 @@ class CDLink:
     def master_report(self, timeout: float = 3.0) -> dict:
         return self._ask_master({"type": "master-query"}, "master-report", timeout).get("report", {})
 
-    def master_command(self, command: str, value: str = "", timeout: float = 90.0) -> dict:
+    def master_command(self, command: str, value: str = "", timeout: float = 90.0, **extra) -> dict:
         if command not in self.MASTER_COMMANDS:
             raise ValueError(f"command must be one of {self.MASTER_COMMANDS}")
-        msg = {"type": "master-command", "command": command}
+        msg = {"type": "master-command", "command": command, **extra}
         if value:
             msg["value"] = value
         reply = self._ask_master(msg, "master-result", timeout)

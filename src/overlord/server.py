@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 import anyio
 from pydantic import Field
 
-from . import __version__, analysis, cdlink, config, export, studio_app
+from . import __version__, analysis, cdlink, config, export, mixflow, studio_app
 from .mcu import BUTTONS, MASTER, MCUSurface
 from .midi_port import MidiLink
 from .mixer import Mixer
@@ -26,7 +26,12 @@ Overlord controls Fender Studio Pro through a virtual Mackie Control surface,
 drives its menus, bounces the song, and measures audio. You cannot hear the
 audio: judge it with the analysis tools and the user's ears.
 
-Mixing loop: get_mixer -> change faders/pan/knobs -> export_mixdown ->
+Hands-off: mix_it (plan) -> show the user the plan -> with their OK mix_it
+(apply) -> report before/after. Poll mix_status meanwhile. It needs The Master
+1.19+ on the master bus, The Servant on each track, and reference songs in
+~/Music/Overlord/References (or a folder the user names).
+
+Manual mixing loop: get_mixer -> change faders/pan/knobs -> export_mixdown ->
 compare_to_reference (or analyze_audio) -> adjust -> repeat. Make small moves
 (1-2 dB) and re-measure. Tell the user what you changed and why.
 
@@ -56,6 +61,7 @@ surface: MCUSurface | None = None
 mixer: Mixer | None = None
 link: MidiLink | None = None
 cd: cdlink.CDLink | None = None
+mix_job: "mixflow.MixJob | None" = None
 
 
 EXPECTED_ERRORS = (ValueError, LookupError, RuntimeError, OSError, TimeoutError, studio_app.AutomationError)
@@ -355,6 +361,45 @@ def build_server():
         if isinstance(rep.get("report_after"), dict):
             res["report"]["score_after"] = rep["report_after"].get("score")
         return res
+
+    @app.tool(description=(
+        "Mix the song with the Mix System in one go (runs in the background; poll mix_status). "
+        "step 'plan': builds a profile in The Master from the reference songs (default folder "
+        "~/Music/Overlord/References) and aims at it, runs START OVER (every Mix System plugin to pass-through), "
+        "exports once so The Master and the Servants hear the song, PRESCRIBEs, and compares the bounce to the "
+        "references. Then it waits: show the user the plan. step 'apply' (only with the user's OK): APPLY, export, "
+        "REFINE, final export, and before/after against the references. Calling mix_it is the user's go-ahead for "
+        "START OVER: confirm with them first that they want the Mix System to remix this song."))
+    @_blocking
+    def mix_it(step: Literal["plan", "apply"] = "plan", references_folder: str | None = None,
+               profile_name: str | None = None) -> dict:
+        global mix_job
+        if cd is None:
+            raise RuntimeError("Castle Danger Link is off")
+        if mix_job is None:
+            mix_job = mixflow.MixJob(cd)
+        return mix_job.start(step, references_folder, profile_name)
+
+    @app.tool(description="Progress and result of mix_it. Poll every 20-30 s while state is 'running'.")
+    @_blocking
+    def mix_status() -> dict:
+        if mix_job is None:
+            return {"state": "idle"}
+        return mix_job.status()
+
+    @app.tool(description=(
+        "Make (or add to) one of The Master's MY PROFILES from songs on this computer: The Master links them into "
+        "its profile folder and measures them in the background (a few seconds a song). Needs The Master 1.19+."))
+    @_blocking
+    def make_profile(name: str, song_paths: list[str]) -> dict:
+        if cd is None:
+            raise RuntimeError("Castle Danger Link is off")
+        from pathlib import Path as _P
+        paths = [str(_P(p).expanduser().resolve()) for p in song_paths]
+        res = cd.master_command("make-profile", name, songs=paths)
+        mine = (res.get("report") or {}).get("my_profiles", [])
+        return {"ok": res["ok"], "note": res.get("error"), "my_profiles": mine,
+                "next": "Measuring takes a few seconds a song: check master_report's my_profiles, then master_step genre <name>."}
 
     # ---------------------------------------------------- Studio Pro app
     @app.tool(description="List a Studio Pro menu's items, e.g. ['Song'] or ['Song','Export']. Empty list returns the menu bar.")
