@@ -121,6 +121,7 @@ def test_find_track_from_pan_focus(studio):
 
 
 def test_parsers():
+    assert parse_pan('<L>') == -100 and parse_pan('<R>') == 100 and parse_pan('<C>') == 0
     assert parse_pan("<C>") == 0
     assert parse_pan("L50") == -50
     assert parse_pan("R 25") == 25

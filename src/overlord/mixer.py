@@ -55,6 +55,10 @@ def parse_pan(text: str) -> float | None:
         return None
     if t in {"C", "<C>", "CENTER", "CENTRE", "0", "<0>"}:
         return 0.0
+    if t in {"<L>", "L", "LEFT"}:     # Studio Pro shows hard left / right as <L> / <R>
+        return -100.0
+    if t in {"<R>", "R", "RIGHT"}:
+        return 100.0
     m = re.match(r"^<?([LR])(\d+)>?$", t) or re.match(r"^<?(\d+)([LR])>?$", t)
     if m:
         a, b = m.groups()
@@ -189,6 +193,9 @@ class Mixer:
         if best == 0:
             return None
         hits = [i for i, sc in enumerate(scores) if sc == best]
+        if len(hits) > 1:   # 'LdGTRR2' and 'LdGTRR' both fit 'Lead GTR R 2': the more specific (longer) one wins
+            longest = max(len(_norm(names[i])) for i in hits)
+            hits = [i for i in hits if len(_norm(names[i])) == longest]
         if len(hits) > 1:
             shown = ", ".join(f"strip {i + 1} '{names[i]}'" for i in hits)
             raise LookupError(
