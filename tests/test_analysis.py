@@ -69,3 +69,15 @@ def test_stems_competition(tmp_path):
     assert set(res["stems"]) == {"bass", "guitar", "vocal"}
     bass_band = [m for m in res["frequency_competition"] if m["band"] == "bass"]
     assert bass_band and set(bass_band[0]["competing_stems"]) == {"bass", "guitar"}
+
+
+def test_previous_bounce_is_renamed_not_overwritten(tmp_path):
+    from overlord.export import protect_previous
+    old = tmp_path / "Legal Homicide.wav"
+    old.write_bytes(b"first bounce")
+    (tmp_path / "Legal Homicide(2).wav").write_bytes(b"second")
+    kept = protect_previous(tmp_path, "Legal Homicide")
+    assert len(kept) == 1 and not old.exists()
+    assert (tmp_path / kept[0]).read_bytes() == b"first bounce"
+    assert (tmp_path / "Legal Homicide(2).wav").exists()
+    assert protect_previous(tmp_path, None) == []

@@ -43,11 +43,44 @@ def latest_bounce() -> Path | None:
     return max(files.items(), key=lambda kv: kv[1][0])[0]
 
 
+def _session_name() -> str | None:
+    """'Legal Homicide' from the window title 'Studio Pro - Legal Homicide'."""
+    try:
+        for title in studio_app.windows():
+            if " - " in title:
+                return title.split(" - ", 1)[1].strip().rstrip("*").strip() or None
+    except studio_app.AutomationError:
+        pass
+    return None
+
+
+def protect_previous(folder: Path, session: str | None) -> list[str]:
+    """Studio Pro may export over '<session>.wav'. Rename an existing one to carry its date and
+    time first, so no earlier bounce is ever overwritten. Nothing is deleted."""
+    kept = []
+    if not session:
+        return kept
+    for ext in sorted(AUDIO_EXTENSIONS):
+        p = folder / f"{session}{ext}"
+        if not p.exists():
+            continue
+        stamp = time.strftime("%Y-%m-%d %H.%M.%S", time.localtime(p.stat().st_mtime))
+        target = folder / f"{session} {stamp}{ext}"
+        n = 2
+        while target.exists():
+            target = folder / f"{session} {stamp} {n}{ext}"
+            n += 1
+        p.rename(target)
+        kept.append(str(target))
+    return kept
+
+
 def export(kind: str = "mixdown", timeout: float = 900, press_return: bool = True,
            settle: float = 2.5) -> dict:
     if kind not in DEFAULT_MENUS:
         raise ValueError("kind must be 'mixdown' or 'stems'")
     folder = config.bounce_dir()
+    kept = protect_previous(folder, _session_name()) if kind == "mixdown" else []
     custom = config.load_settings().get(f"export_{kind}_menu")
     candidates = [custom] if custom else DEFAULT_MENUS[kind]
     before = _audio_files(folder)
@@ -84,7 +117,10 @@ def export(kind: str = "mixdown", timeout: float = 900, press_return: bool = Tru
             "location is set to this folder (or the dialog may still be open waiting for OK)."
         )
     files = sorted(seen)
+    overwritten = [str(p) for p in files if p in before]
     return {
+        "kept_previous_bounce_as": kept,
+        "overwrote": overwritten,
         "menu": " > ".join(path),
         "folder": str(folder),
         "files": [str(p) for p in files],
