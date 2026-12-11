@@ -94,7 +94,10 @@ def test_mute_toggle(studio):
 def test_set_pan_via_pan_focus(studio):
     m = Mixer(studio.surface)
     m.set_button("select", 6, True)  # user had track 7 selected
+    m.set_button("rec", 0, True)  # ...and tracks 1 and 7 armed
+    arms_before = dict(studio.arms)
     res = m.set_pan(m.resolve("5"), -60)
+    assert studio.arms == arms_before
     assert res["within_tolerance"], res
     assert studio.pans[4] == -60
     assert studio.view == "overview"  # back to names afterwards

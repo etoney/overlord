@@ -321,6 +321,8 @@ class Mixer:
         self.ensure_overview()
         name = self.names()[strip]
         previous = next((s.index for s in self.s.state.strips if s.select), None)
+        # Studio Pro can move record-arm along with the selection; remember it.
+        armed = [s.rec for s in self.s.state.strips]
         self.set_button("select", strip, True)
         self._press_and_wait("assign_pan")
         if self.view() != "pan_focus":
@@ -337,6 +339,10 @@ class Mixer:
             self.ensure_overview()
             if previous is not None and previous != strip:
                 self.set_button("select", previous, True)
+            time.sleep(0.15)
+            for i, was in enumerate(armed):
+                if self.names()[i] and self.s.state.strips[i].rec != was:
+                    self.set_button("rec", i, was)
         result.update({"strip": strip + 1, "track": name})
         return result
 

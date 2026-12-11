@@ -22,6 +22,7 @@ class FakeStudio:
         self.faders = {i: 0.76 for i in range(len(tracks))}
         self.pans = {i: 0 for i in range(len(tracks))}  # -100..100
         self.mutes = {i: False for i in range(len(tracks))}
+        self.arms = {i: False for i in range(len(tracks))}
         self.selected: int | None = None
         self.view = "overview"
         self.lcd_delay = lcd_delay
@@ -86,8 +87,17 @@ class FakeStudio:
                 t = self.offset + note - 0x10
                 self.mutes[t] = not self.mutes[t]
                 self.push([0x90, note, 0x7F if self.mutes[t] else 0])
+            elif 0x00 <= note < 0x08:
+                t = self.offset + note
+                self.arms[t] = not self.arms[t]
+                self.push([0x90, note, 0x7F if self.arms[t] else 0])
             elif 0x18 <= note < 0x20:
                 self.selected = self.offset + note - 0x18
+                # Studio Pro: record arm follows selection
+                for t in self.arms:
+                    self.arms[t] = t == self.selected
+                for strip in range(8):
+                    self.push([0x90, strip, 0x7F if self.arms.get(self.offset + strip) else 0])
                 for strip in range(8):
                     self.push([0x90, 0x18 + strip, 0x7F if self.offset + strip == self.selected else 0])
                 if self.view == "focus":
