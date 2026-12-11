@@ -255,7 +255,7 @@ class CDLink:
 
     # ------------------------------------------------------------- The Master
     MASTER_COMMANDS = ("prescribe", "update", "apply", "refine", "measure-again", "start-over", "genre", "output", "listen",
-                       "make-profile")
+                       "make-profile", "faders-done")
 
     def _master(self) -> Peer:
         masters = [p for p in self.plugins() if p.kind == "master"]

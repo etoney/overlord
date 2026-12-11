@@ -110,9 +110,12 @@ FLAC or MP3), with The Master on your master bus and The Servant on every track.
 1. builds a profile in The Master from your references and aims at it,
 2. sets every Mix System plugin to pass-through and bounces once (The Master and the Servants
    listen while it renders, faster than real time),
-3. PRESCRIBEs and shows you the plan, with the reason for every change, and waits.
+3. PRESCRIBEs and shows you the plan, with the reason for every change, and waits. The plan starts
+   with the BALANCE: how far each track's fader should move (The Master 1.20+).
 
-Say go, and it APPLYs, bounces, REFINEs, bounces the final mix and shows you how close it got to
+Say go, and it sets the levels first: it moves those faders in the mixer, where you can see and
+adjust them (tracks it can't tell apart on the surface, or whose volume is automated, get the move
+on The Servant's TRIM instead). Then it APPLYs, bounces, REFINEs, bounces the final mix and shows you how close it got to
 your references, range by range. Nothing changes in your plugins before you say go.
 
 ### Asking for anything

@@ -23,6 +23,8 @@ class MasterHub:
         self.srv.listen()
         self.port = self.srv.getsockname()[1]
         self.commands = []
+        self.extras = []
+        self.faders_done = False
         self.stage = "not prescribed"
         self.profiles = []
         threading.Thread(target=self.serve, daemon=True).start()
@@ -47,6 +49,7 @@ class MasterHub:
                 "your_tracks": [{"track": "Drums", "plugin": "The Servant", "linked": True}],
                 "prescription": {"master_bus": [{"plugin": "Dominatrix", "role": "glue"}],
                                  "tracks": [{"track": "Drums", "plugin": "The Servant", "summary": "TRIM -3.0", "why": ["TRIM -3.0 dB"]}],
+                                 "balance_faders": [{"track": "Drums", "role": "Drums", "fader_change_db": -3.0, "done": self.faders_done}],
                                  "asked_to_add": [], "cant_fix": []},
                 "what_i_changed": [{"plugin": "Dominatrix", "title": "DISCIPLINE 25", "confirmed": True}]}
 
@@ -63,6 +66,9 @@ class MasterHub:
             elif m["type"] == "master-command":
                 cmd = m["command"]
                 self.commands.append(cmd)
+                self.extras.append({k: v for k, v in m.items() if k not in ("type", "from", "to", "command")})
+                if cmd == "faders-done":
+                    self.faders_done = True
                 if cmd == "make-profile":
                     self.profiles = [{"name": m["value"], "songs_measured": len(m["songs"]), "songs_unreadable": 0}]
                 self.stage = {"prescribe": "prescribed", "apply": "applied", "start-over": "not prescribed"}.get(cmd, self.stage)
@@ -119,6 +125,24 @@ def test_plan_then_apply(setup):
     assert st["state"] == "done", st
     assert hub.commands[-2:] == ["apply", "refine"] and n["i"] == 3
     assert st["result"]["tone_vs_references_after_db"] and st["result"]["final_bounce"].endswith("bounce3.wav")
+
+
+def test_balance_faders_move_before_apply(setup):
+    cd, hub, refs, n = setup
+    moved = []
+    job = mixflow.MixJob(cd, lambda moves: moved.append(moves) or {"moved": [m["track"] for m in moves],
+                                                                  "faders": [{"channel": "Drums", "from_db": -10.0, "to_db": -13.0, "tracks": ["Drums"]}],
+                                                                  "skipped": []})
+    job.start("plan", str(refs), "Refs")
+    st = wait(job)
+    assert st["result"]["balance_faders"] == [{"track": "Drums", "role": "Drums", "fader_change_db": -3.0}]
+    job.start("apply", None, None)
+    st = wait(job, ("done", "failed"))
+    assert st["state"] == "done", st
+    assert moved and moved[0][0]["track"] == "Drums"
+    i = hub.commands.index("faders-done")
+    assert hub.commands[i + 1] == "apply" and hub.extras[i].get("tracks") == ["Drums"]   # levels first, then the plugins
+    assert any("fader Drums" in line for line in st["progress"])
 
 
 def test_refuses_without_new_master(setup, monkeypatch):

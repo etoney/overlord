@@ -262,6 +262,104 @@ class Mixer:
             "db_is_estimate": not self.is_calibrated(),
         }
 
+    # -------------------------------------------------------------- BALANCE (levels first)
+    def _all_strips(self, max_banks: int = 32) -> list[tuple[int, str]]:
+        """Every channel in the Remote Bank, left to right, as (bank view number, strip 0-7) -> name.
+        Studio Pro's last bank can shift by fewer than 8: overlap is taken as large as the names allow,
+        so a channel is never counted (and moved) twice."""
+        if self.view() != "pan_overview":
+            self.ensure_overview()
+        for _ in range(max_banks):
+            if not self._bank("left"):
+                break
+        views = [list(self.names())]
+        for _ in range(max_banks):
+            if not self._bank("right"):
+                break
+            views.append(list(self.names()))
+        out: list[tuple[int, int, str]] = []   # (view, strip, name), unique channels only
+        prev = None
+        for v, names in enumerate(views):
+            start = 0
+            if prev is not None:
+                for k in range(1, STRIPS + 1):        # smallest shift that fits = the most overlap
+                    if prev[k:] == names[:STRIPS - k]:
+                        start = STRIPS - k
+                        break
+            for i in range(start, STRIPS):
+                if names[i].strip():
+                    out.append((v, i, names[i]))
+            prev = names
+        self._views = len(views)
+        return out
+
+    def apply_balance(self, moves: list[dict], settle: float = 0.6) -> dict:
+        """Move track faders by the BALANCE amounts The Master asked for: [{track, fader_change_db}].
+        A move is made only when its track can be told apart on the surface. Tracks whose short names
+        collide (5 x 'RhythmG') are moved together only when every one of them gets the same move.
+        A fader that won't stay (volume automation in Read) is put back and reported."""
+        chans = self._all_strips()
+        pending = [(m["track"], float(m["fader_change_db"])) for m in moves if abs(float(m.get("fader_change_db", 0))) >= 0.05]
+        best: dict[str, tuple[int, list[int]]] = {}
+        for name, _ in pending:
+            w = _norm(name)
+            scores = [self._score(_norm(c[2]), w) for c in chans]
+            top = max(scores) if scores else 0
+            best[name] = (top, [i for i, sc in enumerate(scores) if sc == top and top > 0])
+        assign: dict[int, tuple[float, list[str]]] = {}
+        skipped: list[dict] = []
+        for name, delta in pending:
+            top, cands = best[name]
+            if not cands:
+                skipped.append({"track": name, "why": "not on the control surface (is it in the Remote Bank?)"})
+                continue
+            # everyone pointing at the same channels must agree, and there must be one channel each
+            group = [(n, d) for n, d in pending if best[n][1] == cands]
+            if len(cands) == 1 and len(group) == 1:
+                assign[cands[0]] = (delta, [name])
+            elif len(group) == len(cands) and all(abs(d - delta) < 0.05 for _, d in group):
+                for c in cands:
+                    assign.setdefault(c, (delta, []))
+                assign[cands[0]][1].append(name)
+            else:
+                skipped.append({"track": name, "why": f"its short name '{chans[cands[0]][2]}' matches {len(cands)} channels with different moves"})
+        moved: list[str] = []
+        done: list[dict] = []
+        if assign:
+            for _ in range(self._views + 1):          # back to the first bank
+                if not self._bank("left"):
+                    break
+            for v in range(self._views):
+                if v > 0:
+                    self._bank("right")
+                self.s.wait_quiet()   # the new channels' fader positions arrive after the bank change
+                for ci, (delta, names) in sorted(assign.items()):
+                    cv, strip, short = chans[ci]
+                    if cv != v:
+                        continue
+                    pos = self.fader_position(strip)
+                    if pos is None:
+                        skipped.extend({"track": n, "why": "fader position unknown"} for n in names)
+                        continue
+                    was = self.pos_to_db(pos)
+                    self.set_fader_db(strip, was + delta)
+                    time.sleep(settle)
+                    now = self.fader_position(strip)
+                    now_db = None if now is None else self.pos_to_db(now)
+                    if now_db is None or abs(now_db - (was + delta)) > 0.6:
+                        self.set_fader_db(strip, was)
+                        skipped.extend({"track": n, "why": "the fader won't stay (volume automation?)"} for n in names)
+                        continue
+                    done.append({"channel": short, "from_db": round(was, 1), "to_db": round(now_db, 1), "tracks": names})
+                    moved.extend(names)
+        # tracks that shared a channel name with a moved one were moved with it
+        for name, _ in pending:
+            if name not in moved and not any(s["track"] == name for s in skipped):
+                top, cands = best[name]
+                if cands and all(c in assign for c in cands):
+                    moved.append(name)
+        return {"moved": moved, "faders": done, "skipped": skipped}
+
     # -------------------------------------------------------------- buttons
     def set_button(self, kind: str, strip: int, on: bool | None) -> bool:
         """kind: mute/solo/rec/select. on=None toggles. Returns the new state."""

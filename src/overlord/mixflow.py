@@ -5,7 +5,8 @@
            3. START OVER (every Mix System plugin to pass-through, measurements cleared)
            4. listen: an offline export (The Master and every Servant measure the bounce as it renders)
            5. PRESCRIBE, compare the bounce to the references -> the plan, for the user to approve
-    apply  6. APPLY, export (The Master hears the result), REFINE, final export
+    apply  6. BALANCE: the level moves on the track faders first (visible in the mixer), then
+              APPLY, export (The Master hears the result), REFINE, final export
            7. compare the final bounce to the references, before vs after
 
 Runs on a background thread; mix_status() reports progress and the result.
@@ -26,8 +27,9 @@ DEFAULT_REFS = Path.home() / "Music" / "Overlord" / "References"
 
 
 class MixJob:
-    def __init__(self, cd: CDLink):
+    def __init__(self, cd: CDLink, balance=None):
         self.cd = cd
+        self.balance = balance          # callable([{track, fader_change_db}]) -> {moved, faders, skipped}; None = no surface
         self.lock = threading.Lock()
         self.thread: threading.Thread | None = None
         self.state = "idle"          # idle | running | waiting_for_approval | done | failed
@@ -173,6 +175,8 @@ class MixJob:
                 "score_before": (rep.get("report") or {}).get("score"),
                 "fix_items": [i["title"] for i in (rep.get("report") or {}).get("items", []) if i.get("type") in ("FIX", "CHECK")],
                 "master_bus": [{"plugin": s["plugin"], "role": s["role"]} for s in p.get("master_bus", [])],
+                "balance_faders": [{"track": m["track"], "role": m.get("role"), "fader_change_db": m["fader_change_db"]}
+                                   for m in p.get("balance_faders", [])],
                 "tracks": [{"track": t["track"], "plugin": t["plugin"], "plan": t["summary"], "why": t["why"]} for t in p.get("tracks", [])],
                 "asked_to_add": p.get("asked_to_add", []),
                 "cant_fix": p.get("cant_fix", []),
@@ -185,6 +189,26 @@ class MixJob:
         self._say(f"plan ready ({res['report'].get('next_step')}): waiting for the user's OK")
 
     def _apply(self) -> None:
+        # 1) levels first: the BALANCE on the faders, where you can see and adjust it
+        rep = self.cd.master_report()
+        moves = [m for m in (rep.get("prescription") or {}).get("balance_faders", []) if not m.get("done")]
+        balance_note = None
+        if moves:
+            if self.balance is None:
+                self._say("BALANCE: no control surface, so The Master puts the level moves on TRIM instead")
+            else:
+                self._say(f"BALANCE: moving {len(moves)} fader(s) first")
+                try:
+                    got = self.balance(moves)
+                except Exception as e:  # surface trouble: the moves go on TRIM at APPLY
+                    got = {"moved": [], "faders": [], "skipped": [{"track": m["track"], "why": str(e)} for m in moves]}
+                for f in got.get("faders", []):
+                    self._say(f"  fader {f['channel']}: {f['from_db']:+.1f} -> {f['to_db']:+.1f} dB ({', '.join(f['tracks'])})")
+                if got.get("moved"):
+                    self._master("faders-done", tracks=got["moved"])
+                for sk in got.get("skipped", []):
+                    self._say(f"  {sk['track']}: left to TRIM ({sk['why']})")
+                balance_note = got
         self._say("APPLY")
         self._master("apply")
         time.sleep(2.0)
@@ -208,6 +232,7 @@ class MixJob:
                 "tone_vs_references_after_db": compare.get("tone_vs_references_db"),
                 "final_mix": compare.get("mix"),
                 "remaining": compare.get("worst_ranges"),
+                "balance_faders": balance_note,
             }
             self.state = "done"
         self._say("done")

@@ -16,8 +16,11 @@ from overlord.mcu import BUTTONS, FADER_MAX, MCUSurface
 
 
 class FakeStudio:
-    def __init__(self, tracks: list[str], lcd_delay: float = 0.15):
+    def __init__(self, tracks: list[str], lcd_delay: float = 0.15, last_bank_fills: bool = False,
+                 automated: set[int] | None = None):
         self.tracks = tracks
+        self.last_bank_fills = last_bank_fills   # Studio Pro: the last bank shifts by fewer than 8
+        self.automated = automated or set()      # tracks whose volume automation (Read) holds the fader
         self.offset = 0
         self.faders = {i: 0.76 for i in range(len(tracks))}
         self.pans = {i: 0 for i in range(len(tracks))}  # -100..100
@@ -60,6 +63,11 @@ class FakeStudio:
         else:
             self._redraw()
         if delayed:
+            if self.view == "overview":   # a bank change: Studio Pro sends the new channels' faders too
+                for strip in range(8):
+                    t = self.offset + strip
+                    v = round(self.faders.get(t, 0.0) * FADER_MAX)
+                    self.push([0xE0 | strip, v & 0x7F, v >> 7])
             return
         for strip in range(8):
             t = self.offset + strip
@@ -76,6 +84,8 @@ class FakeStudio:
             note = msg[1]
             if note == BUTTONS["bank_right"] and self.offset + 8 < len(self.tracks):
                 self.offset += 8
+                if self.last_bank_fills:
+                    self.offset = min(self.offset, len(self.tracks) - 8)
                 self.refresh(delayed=True)
             elif note == BUTTONS["bank_left"] and self.offset > 0:
                 self.offset = max(0, self.offset - 8)
@@ -109,6 +119,10 @@ class FakeStudio:
                     self.refresh(delayed=True)
         elif status & 0xF0 == 0xE0 and (status & 0x0F) < 8:
             t = self.offset + (status & 0x0F)
+            if t in self.automated:   # automation puts it straight back
+                v = round(self.faders[t] * FADER_MAX)
+                threading.Timer(0.05, lambda st=status, v=v: self.push([st, v & 0x7F, v >> 7])).start()
+                return
             self.faders[t] = ((msg[2] << 7) | msg[1]) / FADER_MAX
         elif status == 0xB0 and 0x10 <= msg[1] < 0x18:
             val = msg[2]

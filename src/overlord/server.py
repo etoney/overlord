@@ -367,7 +367,8 @@ def build_server():
         "step 'plan': builds a profile in The Master from the reference songs (default folder "
         "~/Music/Overlord/References) and aims at it, runs START OVER (every Mix System plugin to pass-through), "
         "exports once so The Master and the Servants hear the song, PRESCRIBEs, and compares the bounce to the "
-        "references. Then it waits: show the user the plan. step 'apply' (only with the user's OK): APPLY, export, "
+        "references. Then it waits: show the user the plan (balance_faders first: the level moves). step 'apply' (only "
+        "with the user's OK): the BALANCE moves on the track faders, then APPLY, export, "
         "REFINE, final export, and before/after against the references. Calling mix_it is the user's go-ahead for "
         "START OVER: confirm with them first that they want the Mix System to remix this song."))
     @_blocking
@@ -377,7 +378,10 @@ def build_server():
         if cd is None:
             raise RuntimeError("Castle Danger Link is off")
         if mix_job is None:
-            mix_job = mixflow.MixJob(cd)
+            def balance(moves):
+                _, mx = _need_surface()
+                return mx.apply_balance(moves)
+            mix_job = mixflow.MixJob(cd, balance)
         return mix_job.start(step, references_folder, profile_name)
 
     @app.tool(description="Progress and result of mix_it. Poll every 20-30 s while state is 'running'.")
