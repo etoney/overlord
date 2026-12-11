@@ -65,8 +65,12 @@ class Peer:
         }
         if with_params:
             out["params"] = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in self.params.items()}
+            # every short status value the plugin reports (e.g. Low Blow's sidechain / kickSeconds),
+            # plus The Servant's clean-up summaries; big measurement arrays are left out
             extra = {k: v for k, v in (self.extra or {}).items()
-                     if k in ("cleanup", "listening", "peak", "noise", "sib") and v not in ("", None)}
+                     if k not in ("track", "role") and v not in ("", None)
+                     and (isinstance(v, (bool, int, float)) or (isinstance(v, str) and len(v) < 300)
+                          or k in ("noise", "sib"))}
             if extra:
                 out["status"] = extra
         return out
