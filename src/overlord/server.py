@@ -409,6 +409,12 @@ def build_server():
                 "next": "Measuring takes a few seconds a song: check master_report's my_profiles, then master_step genre <name>."}
 
     # ---------------------------------------------------- Studio Pro app
+    @app.tool(description="Diagnostics: list what macOS can see in Studio Pro's front window (each control's role, "
+                          "name, description and value, and the window's document path if it has one). Read-only.")
+    @_blocking
+    def inspect_window(limit: Annotated[int, Field(ge=10, le=2000)] = 400) -> dict:
+        return studio_app.inspect_front_window(limit)
+
     @app.tool(description="List a Studio Pro menu's items, e.g. ['Song'] or ['Song','Export']. Empty list returns the menu bar.")
     @_blocking
     def list_menu(path: list[str] | None = None) -> dict:

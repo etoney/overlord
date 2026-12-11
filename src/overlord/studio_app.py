@@ -195,6 +195,61 @@ return out
 '''
 
 
+_INSPECT_SCRIPT = '''
+set out to ""
+tell application "System Events" to tell process {proc}
+    set w to front window
+    try
+        set out to out & "WINDOW" & tab & (name of w as text) & tab & (value of attribute "AXDocument" of w as text) & linefeed
+    on error
+        set out to out & "WINDOW" & tab & (name of w as text) & tab & "" & linefeed
+    end try
+    set n to 0
+    repeat with e in (entire contents of w)
+        set n to n + 1
+        if n > {limit} then exit repeat
+        set r to ""
+        set v to ""
+        set d to ""
+        set nm to ""
+        try
+            set r to role of e as text
+        end try
+        try
+            set v to value of e as text
+        end try
+        try
+            set d to description of e as text
+        end try
+        try
+            set nm to name of e as text
+        end try
+        set out to out & r & tab & nm & tab & d & tab & v & linefeed
+    end repeat
+end tell
+return out
+'''
+
+
+def inspect_front_window(limit: int = 400) -> dict:
+    """Everything macOS can see in Studio Pro's front window: each element's role, name, description and
+    value, plus the window's document path when it has one. For finding what Overlord can read."""
+    name = process_name()
+    out = osascript(_INSPECT_SCRIPT.format(proc=_q(name), limit=int(limit)), timeout=60)
+    window, elements = {}, []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if parts and parts[0] == "WINDOW":
+            window = {"title": parts[1] if len(parts) > 1 else "", "document": (parts[2] if len(parts) > 2 else "") or None}
+            continue
+        if len(parts) < 4:
+            continue
+        clean = [("" if x == "missing value" else x) for x in parts[:4]]
+        if any(clean[1:]):
+            elements.append({"role": clean[0], "name": clean[1], "description": clean[2], "value": clean[3]})
+    return {"window": window, "elements": elements}
+
+
 def dialogs() -> list[dict]:
     """Every window and sheet of Studio Pro with its text and button names."""
     name = process_name()
