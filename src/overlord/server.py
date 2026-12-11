@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
 import sys
 from typing import Annotated, Literal
+from pathlib import Path
 
 import anyio
 from pydantic import Field
@@ -464,8 +466,16 @@ def build_server():
             export.set_studio_export_dir(None)
         elif path:
             p = Path(path).expanduser()
-            if not p.is_dir():
-                raise ValueError(f"{p} is not a folder")
+            try:
+                os.listdir(p)
+            except FileNotFoundError:
+                raise ValueError(f"{p} doesn't exist (is the drive plugged in, or the share mounted?)") from None
+            except NotADirectoryError:
+                raise ValueError(f"{p} is a file, not a folder") from None
+            except PermissionError:
+                raise ValueError(f"macOS won't let Overlord read {p}. Give Claude access: System Settings > Privacy & "
+                                 "Security > Full Disk Access (or Files & Folders > Removable / Network Volumes), "
+                                 "then quit and reopen Claude.") from None
             export.set_studio_export_dir(p)
         known = export.studio_export_dir()
         return {"studio_export_folder": str(known) if known else None, "bounce_folder": str(config.bounce_dir())}
