@@ -50,3 +50,15 @@ def test_balance_leaves_ambiguous_and_automated_faders_to_trim():
     assert out["moved"] == []
     assert "matches 5 channels" in why["Rhythm GTR C 2"] and "won't stay" in why["15_Synth"] and "not on the control surface" in why["Nowhere Track"]
     assert s.faders == before
+
+
+def test_balance_prefers_the_more_specific_short_name():
+    # Studio Pro shortens "Lead GTR R" to LdGTRR and "Lead GTR R 2" to LdGTRR2
+    s = FakeStudio(["LdGTRR", "LdGTRR2", "01_Kick"], lcd_delay=0.02)
+    s.refresh()
+    m = Mixer(s.surface)
+    before = [m.pos_to_db(s.faders[i]) for i in range(3)]
+    out = m.apply_balance([{"track": "Lead GTR R", "fader_change_db": 2.0}, {"track": "Lead GTR R 2", "fader_change_db": 4.0}], settle=0.05)
+    assert not out["skipped"], out["skipped"]
+    assert m.pos_to_db(s.faders[0]) == pytest.approx(before[0] + 2.0, abs=0.35)
+    assert m.pos_to_db(s.faders[1]) == pytest.approx(before[1] + 4.0, abs=0.35)

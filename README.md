@@ -103,8 +103,11 @@ tell it what dB the mixer shows (or Claude reads it off your screen). After that
 
 ### Hands-off: "Mix it"
 
-Put a few finished songs that sound the way you want in `~/Music/Overlord/References` (WAV, AIFF,
-FLAC or MP3), with The Master on your master bus and The Servant on every track. Then ask Claude to
+Put a few finished songs that sound the way you want in a subfolder of `~/Music/Overlord/References`
+(WAV, AIFF, FLAC or MP3). Each subfolder is its own profile in The Master, named after the folder
+(`References/Godsmack/` → "Godsmack"), so you can keep as many as you like and say which one to aim
+at ("mix it with Godsmack"). Keep the songs there if you can: The Master keeps a profile's
+measurements even if you remove them, but it re-measures from the audio when its analysis improves, with The Master on your master bus and The Servant on every track. Then ask Claude to
 **"mix it"**. Overlord:
 
 1. builds a profile in The Master from your references and aims at it,

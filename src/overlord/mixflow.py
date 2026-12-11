@@ -144,12 +144,26 @@ class MixJob:
         if no_servant:
             self._say(f"not linked: {', '.join(no_servant)}")
 
-        # references -> profile
+        # references -> profile. Each subfolder of References is its own profile, named after it
+        # (References/Godsmack -> "Godsmack"); a new subfolder never adds to another profile.
+        # Songs loose in References (no subfolders) make the "Overlord References" profile, as before.
         folder = Path(references).expanduser() if references else DEFAULT_REFS
-        self.refs = sorted(p for p in folder.glob("*") if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS | {".mp3", ".m4a", ".ogg", ".aac"}) \
-            if folder.is_dir() else []
-        if profile or self.refs:
-            name = profile or "Overlord References"
+        exts = AUDIO_EXTENSIONS | {".mp3", ".m4a", ".ogg", ".aac"}
+        songs_in = lambda d: sorted(p for p in d.glob("*") if p.is_file() and p.suffix.lower() in exts) if d.is_dir() else []
+        subs = sorted(d for d in folder.iterdir() if d.is_dir() and not d.name.startswith(".")) if folder.is_dir() else []
+        name = profile
+        if profile and (folder / profile).is_dir():
+            folder = folder / profile
+        elif not profile and subs:
+            have = [d.name for d in subs if songs_in(d)]
+            raise RuntimeError("Which profile? References has these subfolders: " + ", ".join(have)
+                               + ". Run mix_it again with profile_name set to one of them.")
+        elif profile and subs and not (folder / profile).is_dir() and not any(p.get("name") == profile for p in rep.get("my_profiles", [])):
+            raise RuntimeError(f"No subfolder '{profile}' in {folder} and no profile by that name in The Master. "
+                               "Make the subfolder and put the reference songs in it.")
+        self.refs = songs_in(folder) if (folder != DEFAULT_REFS or not subs) else []
+        if name or self.refs:
+            name = name or "Overlord References"
             if self.refs:
                 self._say(f"building profile '{name}' from {len(self.refs)} reference song(s) in {folder}")
                 self._master("make-profile", name, songs=[str(p) for p in self.refs])

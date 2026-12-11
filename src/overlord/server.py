@@ -364,8 +364,10 @@ def build_server():
 
     @app.tool(description=(
         "Mix the song with the Mix System in one go (runs in the background; poll mix_status). "
-        "step 'plan': builds a profile in The Master from the reference songs (default folder "
-        "~/Music/Overlord/References) and aims at it, runs START OVER (every Mix System plugin to pass-through), "
+        "step 'plan': builds a profile in The Master from reference songs and aims at it. Each subfolder of "
+        "~/Music/Overlord/References is its own profile named after it: pass profile_name = that subfolder "
+        "(e.g. 'Godsmack'); with subfolders and no profile_name it stops and lists them, so ask the user which. "
+        "Songs loose in References make 'Overlord References'. Then it runs START OVER (every Mix System plugin to pass-through), "
         "exports once so The Master and the Servants hear the song, PRESCRIBEs, and compares the bounce to the "
         "references. Then it waits: show the user the plan (balance_faders first: the level moves). step 'apply' (only "
         "with the user's OK): the BALANCE moves on the track faders, then APPLY, export, "

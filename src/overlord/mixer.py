@@ -305,7 +305,10 @@ class Mixer:
             w = _norm(name)
             scores = [self._score(_norm(c[2]), w) for c in chans]
             top = max(scores) if scores else 0
-            best[name] = (top, [i for i, sc in enumerate(scores) if sc == top and top > 0])
+            hits = [i for i, sc in enumerate(scores) if sc == top and top > 0]
+            # 'Lead GTR R 2' matches both 'LdGTRR' and 'LdGTRR2': the longer (more specific) name wins
+            longest = max((len(_norm(chans[i][2])) for i in hits), default=0)
+            best[name] = (top, [i for i in hits if len(_norm(chans[i][2])) == longest])
         assign: dict[int, tuple[float, list[str]]] = {}
         skipped: list[dict] = []
         for name, delta in pending:

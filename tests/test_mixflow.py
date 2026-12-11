@@ -1,5 +1,6 @@
 """mix_it end to end against a pretend Master (Castle Danger Link) with the Studio Pro export faked."""
 import json
+from pathlib import Path
 import socket
 import struct
 import threading
@@ -143,6 +144,23 @@ def test_balance_faders_move_before_apply(setup):
     i = hub.commands.index("faders-done")
     assert hub.commands[i + 1] == "apply" and hub.extras[i].get("tracks") == ["Drums"]   # levels first, then the plugins
     assert any("fader Drums" in line for line in st["progress"])
+
+
+def test_profiles_from_subfolders(setup):
+    cd, hub, refs, n = setup
+    (refs / "ref.wav").unlink()
+    for name in ("Godsmack", "Caged Elephant"):
+        d = refs / name; d.mkdir()
+        write_wav(d / f"{name}.wav", np.random.default_rng(5).normal(0, 0.1, (FS * 5, 2)).astype(np.float32), FS)
+    job = mixflow.MixJob(cd)
+    job.start("plan", str(refs), None)
+    st = wait(job, ("failed", "waiting_for_approval"))
+    assert st["state"] == "failed" and "Which profile?" in st["error"] and "Caged Elephant" in st["error"]
+    job.start("plan", str(refs), "Caged Elephant")
+    st = wait(job)
+    assert st["state"] == "waiting_for_approval", st
+    i = hub.commands.index("make-profile")
+    assert hub.extras[i]["value"] == "Caged Elephant" and [Path(s).name for s in hub.extras[i]["songs"]] == ["Caged Elephant.wav"]
 
 
 def test_refuses_without_new_master(setup, monkeypatch):
