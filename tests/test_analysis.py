@@ -83,16 +83,28 @@ def test_previous_bounce_is_renamed_not_overwritten(tmp_path):
     assert protect_previous(tmp_path, None) == []
 
 
+def _wav(path, seconds, rate=1000):
+    import struct
+    data = b"\0\0" * int(seconds * rate)
+    fmt = struct.pack("<HHIIHH", 1, 1, rate, rate * 2, 2, 16)
+    path.write_bytes(b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVE" + b"fmt " + struct.pack("<I", 16) + fmt
+                     + b"data" + struct.pack("<I", len(data)) + data)
+
+
 def test_export_finds_a_bounce_saved_elsewhere(tmp_path, monkeypatch):
-    """A new song exports to its own Mixdown folder: Overlord finds it and moves it in."""
+    """Studio Pro exports to the folder set in its own export settings: Overlord finds the file,
+    uses it where it is, and remembers that folder."""
     import threading, time as _t
     from overlord import config, export, studio_app
+    settings = {}
+    monkeypatch.setattr(config, "load_settings", lambda: dict(settings))
+    monkeypatch.setattr(config, "save_settings", lambda s: (settings.clear(), settings.update(s)))
     bounces = tmp_path / "Overlord" / "Bounces"; bounces.mkdir(parents=True)
-    song = tmp_path / "Documents" / "Songs" / "New Song" / "Mixdown"; song.mkdir(parents=True)
+    exports = tmp_path / "Documents" / "Studio Pro" / "Exports"; exports.mkdir(parents=True)
     monkeypatch.setattr(config, "bounce_dir", lambda: bounces)
     monkeypatch.setattr(export, "_search_roots", lambda: [tmp_path / "Documents"])
     monkeypatch.setattr(export.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError()))
-    monkeypatch.setattr(export, "_session_name", lambda: "New Song")
+    monkeypatch.setattr(export, "_session_name", lambda: "Some Session")
     clicks = []
     monkeypatch.setattr(studio_app, "click_menu", lambda path: path)
     monkeypatch.setattr(studio_app, "key", lambda k: k)
@@ -100,13 +112,14 @@ def test_export_finds_a_bounce_saved_elsewhere(tmp_path, monkeypatch):
 
     def render():
         _t.sleep(1.0)
-        (song / "New Song.wav").write_bytes(b"RIFF" + b"\0" * 1000)
+        _wav(exports / "Before.wav", 30)
     threading.Thread(target=render).start()
     out = export.export("mixdown", timeout=60, settle=0.5)
-    assert out["files"] == [str(bounces / "New Song.wav")]
-    assert (bounces / "New Song.wav").exists() and not (song / "New Song.wav").exists()
-    assert any("moved it into the bounce folder" in n for n in out["notes"])
+    assert out["files"] == [str(exports / "Before.wav")] and (exports / "Before.wav").exists()
+    assert settings["studio_export_dir"] == str(exports)
+    assert any("used the file there" in n for n in out["notes"])
     assert clicks  # it looked for the clipping question while waiting
+    assert export.list_bounces()[0]["path"] == str(exports / "Before.wav")
 
 
 def test_clipping_warning_is_answered(monkeypatch):
@@ -135,13 +148,19 @@ def test_clipping_warning_is_answered(monkeypatch):
 def test_export_search_leaves_song_media_alone(tmp_path, monkeypatch):
     from overlord import config, export
     import time as _t
+    monkeypatch.setattr(config, "load_settings", lambda: {})
     bounces = tmp_path / "Bounces"; bounces.mkdir()
-    media = tmp_path / "Documents" / "New Song" / "Media"; media.mkdir(parents=True)
-    mix = tmp_path / "Documents" / "New Song" / "Mixdown"; mix.mkdir(parents=True)
+    song = tmp_path / "Documents" / "New Song"
+    media = song / "Media"; media.mkdir(parents=True)
+    mix = song / "Mixdown"; mix.mkdir()
+    other = tmp_path / "Documents" / "Exports"; other.mkdir()
     monkeypatch.setattr(config, "bounce_dir", lambda: bounces)
     monkeypatch.setattr(export, "_search_roots", lambda: [tmp_path / "Documents"])
     monkeypatch.setattr(export.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError()))
     started = _t.time()
-    (media / "Guitar Freeze.wav").write_bytes(b"x"); (mix / "Take.wav").write_bytes(b"x")
+    _wav(media / "Guitar Freeze.wav", 60)          # a song's own audio: never
+    (mix / "Take.wav").write_bytes(b"x")           # a Mixdown folder: yes
+    _wav(other / "Before.wav", 60)                 # a long new WAV elsewhere: yes
+    _wav(other / "blip.wav", 2)                    # a short sound: no
     found = export._find_elsewhere(started, bounces, "New Song")
-    assert [p.name for p in found] == ["Take.wav"]
+    assert sorted(p.name for p in found) == ["Before.wav", "Take.wav"]

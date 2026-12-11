@@ -435,10 +435,27 @@ def build_server():
     def export_stems(timeout_s: Annotated[int, Field(ge=10, le=3600)] = 1800) -> dict:
         return export.export("stems", timeout=timeout_s)
 
-    @app.tool(description="Newest audio files in the bounce folder.")
+    @app.tool(description="Newest audio files in the bounce folder and in Studio Pro's export folder.")
     @_blocking
     def list_bounces(limit: Annotated[int, Field(ge=1, le=200)] = 20) -> dict:
-        return {"folder": str(config.bounce_dir()), "files": export.list_bounces(limit)}
+        known = export.studio_export_dir()
+        return {"folder": str(config.bounce_dir()), "studio_export_folder": str(known) if known else None,
+                "files": export.list_bounces(limit)}
+
+    @app.tool(description="The folder Studio Pro's Export Mixdown dialog saves to. Overlord learns it by "
+                          "itself the first time it finds a bounce there; set it here to tell it up front, or "
+                          "clear=True to forget it. Bounces found there are used where they are.")
+    @_blocking
+    def export_folder(path: str | None = None, clear: bool = False) -> dict:
+        if clear:
+            export.set_studio_export_dir(None)
+        elif path:
+            p = Path(path).expanduser()
+            if not p.is_dir():
+                raise ValueError(f"{p} is not a folder")
+            export.set_studio_export_dir(p)
+        known = export.studio_export_dir()
+        return {"studio_export_folder": str(known) if known else None, "bounce_folder": str(config.bounce_dir())}
 
     @app.tool(description="Measure an audio file: loudness (LUFS, range), true peak, clipping, dynamics, tonal balance by band, stereo width/phase, plus plain-language notes. Omit path for the newest bounce.")
     @_blocking

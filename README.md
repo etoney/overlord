@@ -81,11 +81,15 @@ Ask Claude "Check Overlord's status." It should say Studio Pro is connected.
 
 System Settings > Privacy & Security > **Accessibility** > turn on **Claude**.
 
-### 6. Point exports at the bounce folder (one time)
+### 6. Exports (nothing to set up)
 
-Open **Session > Export Mixdown** once and set the location to `~/Music/Overlord/Bounces`
-(WAV, 24-bit, the song's sample rate), then export. Studio Pro remembers these settings, so Claude can
-re-bounce with one command from then on. Do the same for **Export Stems** if you'll use stems.
+Export wherever you like. Overlord watches its bounce folder (`~/Music/Overlord/Bounces`) and also
+looks for the new file in Documents, Music and Desktop: in the folder set in Studio Pro's export
+settings, a song's Mixdown folder, or any new WAV of the song's length. It uses the file where it is
+and remembers that folder for next time (ask Claude to "set the export folder" to tell it up front).
+
+While it waits it answers one Studio Pro question by itself: "Clipping has occurred. Do you want to
+delete the exported file?" gets **No**, so the bounce is always kept.
 
 ### 7. Calibrate the faders (one time)
 

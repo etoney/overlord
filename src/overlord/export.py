@@ -2,16 +2,16 @@
 
 Studio Pro remembers the export dialog's last settings, so set it up once
 (location = the Overlord bounce folder, WAV, 24-bit) and Overlord can then
-re-export with one call. A new song may export to its own Mixdown folder instead:
-Overlord then finds the new file in Documents, Music or Desktop and moves it into
-the bounce folder. It also answers Studio Pro's "the mix clipped" question with
+re-export with one call. Wherever the dialog saves instead (a new song's
+Mixdown folder, the folder set in Studio Pro's export settings), Overlord finds the
+new file in Documents, Music or Desktop, uses it where it is and remembers that
+folder for next time. It also answers Studio Pro's "the mix clipped" question with
 "export anyway", so a raw first pass never stalls.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -37,6 +37,9 @@ def _audio_files(folder: Path) -> dict[Path, tuple[float, int]]:
 
 def list_bounces(limit: int = 20) -> list[dict]:
     files = _audio_files(config.bounce_dir())
+    known = studio_export_dir()
+    if known and known.resolve() != config.bounce_dir().resolve():
+        files.update(_audio_files(known))
     newest = sorted(files.items(), key=lambda kv: -kv[1][0])[:limit]
     return [{"path": str(p), "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(m)),
              "mb": round(s / 1e6, 1)} for p, (m, s) in newest]
@@ -65,11 +68,64 @@ def _search_roots() -> list[Path]:
     return [p for p in (home / "Documents", home / "Music", home / "Desktop") if p.is_dir()]
 
 
+def studio_export_dir() -> Path | None:
+    """The folder Studio Pro's export dialog saves to, as Overlord last saw it (or as set)."""
+    d = config.load_settings().get("studio_export_dir")
+    return Path(d) if d and Path(d).is_dir() else None
+
+
+def set_studio_export_dir(path: str | Path | None) -> None:
+    settings = config.load_settings()
+    if path is None:
+        settings.pop("studio_export_dir", None)
+    else:
+        settings["studio_export_dir"] = str(Path(path).expanduser())
+    config.save_settings(settings)
+
+
+def wav_seconds(path: Path) -> float | None:
+    """Length of a WAV from its header only (no audio read). None if it isn't a readable WAV."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(12)
+            if head[:4] not in (b"RIFF", b"RF64") or head[8:12] != b"WAVE":
+                return None
+            byte_rate = None
+            while True:
+                ch = f.read(8)
+                if len(ch) < 8:
+                    return None
+                cid, size = ch[:4], int.from_bytes(ch[4:], "little")
+                if cid == b"fmt ":
+                    fmt = f.read(size)
+                    byte_rate = int.from_bytes(fmt[8:12], "little")
+                    if size % 2:
+                        f.seek(1, 1)
+                elif cid == b"data":
+                    if not byte_rate:
+                        return None
+                    if size == 0xFFFFFFFF:  # RF64 / still being written: use the file size
+                        size = path.stat().st_size - f.tell()
+                    return size / byte_rate
+                else:
+                    f.seek(size + (size % 2), 1)
+    except OSError:
+        return None
+
+
+_SKIP_PARTS = {"media", "cache", "caches", "freeze", "bounces", "references", "library"}
+
+
 def _find_elsewhere(started: float, folder: Path, session: str | None) -> list[Path]:
-    """A bounce Studio Pro saved somewhere else (a new song exports to its own Mixdown folder):
-    audio files made since the export started, outside the bounce and reference folders."""
-    skip = (folder.resolve(), config.bounce_dir().parent.resolve() / "References")
+    """A bounce Studio Pro saved somewhere other than the bounce folder: an audio file made
+    since the export started. It counts when it's in Studio Pro's export folder (as Overlord last
+    saw it), in a Mixdown folder, named after the song, or a WAV at least 20 s long outside a
+    song's Media/Cache folders. Found files are used where they are: nothing is moved."""
+    skip = (folder.resolve(), (config.bounce_dir().parent / "References").resolve())
+    known = studio_export_dir()
     hits: set[Path] = set()
+    if known:
+        hits.update(p for p in known.iterdir() if p.is_file())
     age = int(time.time() - started) + 5
     try:
         r = subprocess.run(["mdfind", "-onlyin", str(Path.home()),
@@ -83,7 +139,8 @@ def _find_elsewhere(started: float, folder: Path, session: str | None) -> list[P
         for dirpath, dirnames, filenames in os.walk(root):
             if len(Path(dirpath).parts) - base >= 6:
                 dirnames[:] = []
-            dirnames[:] = [d for d in dirnames if not d.startswith(".") and not d.endswith((".app", ".photoslibrary", ".musiclibrary"))]
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")
+                           and not d.endswith((".app", ".photoslibrary", ".musiclibrary"))]
             for f in filenames:
                 hits.add(Path(dirpath) / f)
     out = []
@@ -94,31 +151,20 @@ def _find_elsewhere(started: float, folder: Path, session: str | None) -> list[P
             rp = p.resolve()
             if any(rp.is_relative_to(s) for s in skip):
                 continue
-            # only an export: in a Mixdown folder, or named after the song. Never touch a song's own
-            # recordings, freezes or cache files, which can also be written while it renders.
-            named = session and session.lower() in p.stem.lower()
-            if not (named or p.parent.name.lower() == "mixdown"):
-                continue
             st = p.stat()
-            if max(st.st_mtime, getattr(st, "st_birthtime", st.st_mtime)) >= started - 1:
+            if max(st.st_mtime, getattr(st, "st_birthtime", st.st_mtime)) < started - 1:
+                continue
+            in_known = known is not None and rp.parent == known.resolve()
+            named = bool(session) and session.lower() in p.stem.lower()
+            mixdown = p.parent.name.lower() == "mixdown"
+            inside_song = any(part.lower() in _SKIP_PARTS for part in rp.parts[:-1])
+            secs = None if (in_known or named or mixdown) else wav_seconds(p)
+            long_wav = secs is not None and secs >= 20 and not inside_song
+            if in_known or named or mixdown or long_wav:
                 out.append(p)
         except OSError:
             continue
     return sorted(out)
-
-
-def _bring_in(found: list[Path], folder: Path) -> list[Path]:
-    """Move bounces found elsewhere into the bounce folder (never over an existing file)."""
-    moved = []
-    for p in found:
-        target = folder / p.name
-        n = 2
-        while target.exists():
-            target = folder / f"{p.stem} ({n}){p.suffix}"
-            n += 1
-        shutil.move(str(p), str(target))
-        moved.append(target)
-    return moved
 
 
 def protect_previous(folder: Path, session: str | None) -> list[str]:
@@ -199,10 +245,11 @@ def export(kind: str = "mixdown", timeout: float = 900, press_return: bool = Tru
             if found != elsewhere:
                 elsewhere, elsewhere_change = found, time.time()
             elif found and elsewhere_change and time.time() - elsewhere_change >= max(settle, 5.0):
-                moved = _bring_in(sorted(found), folder)
-                notes.append("Studio Pro saved the bounce in " + ", ".join(sorted({str(p.parent) for p in found}))
-                             + "; moved it into the bounce folder")
-                seen = {p: (p.stat().st_mtime, p.stat().st_size) for p in moved}
+                where = sorted({str(p.parent) for p in found})
+                if len(where) == 1:
+                    set_studio_export_dir(where[0])  # watch it straight away next time
+                notes.append("Studio Pro exported to " + ", ".join(where) + "; used the file there")
+                seen = dict(found)
                 break
     if not seen:
         raise TimeoutError(
