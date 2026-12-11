@@ -113,6 +113,26 @@ def build_server():
     def midi_ports() -> dict:
         return link.ports() if link else {}
 
+    @app.tool(description="Diagnostics: the most recent raw MIDI messages from and to Studio Pro (hex), with SysEx text decoded.")
+    @_blocking
+    def midi_log(count: Annotated[int, Field(ge=1, le=400)] = 60, direction: Literal["in", "out", "both"] = "in") -> dict:
+        if surface is None:
+            raise RuntimeError("not started")
+        def fmt(entries):
+            out = []
+            for t, m in list(entries)[-count:]:
+                row = {"t": round(t % 1000, 3), "hex": " ".join(f"{b:02X}" for b in m)}
+                if m and m[0] == 0xF0 and len(m) > 7:
+                    row["text"] = "".join(chr(b) if 32 <= b < 127 else "." for b in m[6:-1])
+                out.append(row)
+            return out
+        res = {}
+        if direction in ("in", "both"):
+            res["from_studio_pro"] = fmt(surface.log_in)
+        if direction in ("out", "both"):
+            res["to_studio_pro"] = fmt(surface.log_out)
+        return res
+
     # -------------------------------------------------------------- mixer
     @app.tool(description="The 8 channels currently on the surface: names, display values, fader positions/dB, mute/solo/arm/select, meters, plus the master fader.")
     @_blocking

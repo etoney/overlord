@@ -12,6 +12,7 @@ keeps the tests runnable on any machine.
 
 from __future__ import annotations
 
+import collections
 import threading
 import time
 from dataclasses import dataclass, field
@@ -166,9 +167,12 @@ class MCUSurface:
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
         self.serial = [0x4F, 0x56, 0x45, 0x52, 0x4C, 0x52, 0x44]  # "OVERLRD"
+        self.log_in: collections.deque = collections.deque(maxlen=400)
+        self.log_out: collections.deque = collections.deque(maxlen=200)
 
     # ------------------------------------------------------------------ out
     def send(self, msg: list[int]) -> None:
+        self.log_out.append((time.time(), list(msg)))
         self._send(list(msg))
 
     def press(self, note: int, hold: float = 0.03) -> None:
@@ -226,6 +230,7 @@ class MCUSurface:
         if not msg:
             return
         status = msg[0]
+        self.log_in.append((time.time(), list(msg)))
         with self.lock:
             self.state.host_seen = time.time()
             self.state.messages_in += 1
