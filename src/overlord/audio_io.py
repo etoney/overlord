@@ -7,21 +7,48 @@ from pathlib import Path
 
 import numpy as np
 
-AUDIO_EXTENSIONS = {".wav", ".wave", ".aif", ".aiff", ".flac"}
+AUDIO_EXTENSIONS = {".wav", ".wave", ".aif", ".aiff", ".flac"}   # read directly; others (m4a, mp3, aac) via macOS afconvert
+
+
+def _afconvert(path: Path) -> Path | None:
+    """macOS's built-in converter: M4A/AAC/ALAC/MP3 -> a temporary WAV. None where it isn't available."""
+    import shutil
+    import subprocess
+    import tempfile
+    tool = shutil.which("afconvert")
+    if tool is None:
+        return None
+    out = Path(tempfile.mkstemp(suffix=".wav", prefix="overlord-")[1])
+    r = subprocess.run([tool, "-f", "WAVE", "-d", "LEF32", str(path), str(out)], capture_output=True, timeout=300)
+    if r.returncode != 0 or not out.exists() or out.stat().st_size == 0:
+        out.unlink(missing_ok=True)
+        return None
+    return out
 
 
 def read_audio(path: str | Path) -> tuple[np.ndarray, int]:
     path = Path(path).expanduser()
     if not path.exists():
         raise FileNotFoundError(str(path))
+    first_error: Exception | None = None
     try:
-        import soundfile as sf  # handles WAV, AIFF, FLAC
+        import soundfile as sf  # handles WAV, AIFF, FLAC (and MP3 with a recent libsndfile)
         data, rate = sf.read(str(path), dtype="float32", always_2d=True)
         return data, int(rate)
     except ImportError:
         pass
+    except Exception as e:  # e.g. an .m4a: libsndfile doesn't read it
+        first_error = e
     if path.suffix.lower() in (".wav", ".wave"):
         return _read_wav(path)
+    tmp = _afconvert(path)
+    if tmp is not None:
+        try:
+            return read_audio(tmp)
+        finally:
+            tmp.unlink(missing_ok=True)
+    if first_error is not None:
+        raise RuntimeError(f"can't read {path.name}: {first_error}") from first_error
     raise RuntimeError(f"can't read {path.suffix} without the 'soundfile' package")
 
 

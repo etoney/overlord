@@ -99,7 +99,17 @@ class MixJob:
         if not self.refs:
             rep = analysis.analyze_file(mix)
             return {"mix": rep["loudness"], "notes": rep["notes"]}
-        per = [analysis.compare(mix, r) for r in self.refs]
+        per, skipped = [], []
+        for r in self.refs:
+            try:
+                per.append(analysis.compare(mix, r))
+            except Exception as e:   # a reference Overlord can't read: compare with the rest (The Master still uses it)
+                skipped.append(f"{Path(r).name}: {e}")
+        for sk in skipped:
+            self._say(f"couldn't read reference {sk}")
+        if not per:
+            rep = analysis.analyze_file(mix)
+            return {"mix": rep["loudness"], "notes": rep["notes"] + ["No reference Overlord could read: compare left to The Master."]}
         bands = {}
         for name in per[0]["band_difference_db"]:
             vals = [p["band_difference_db"][name] for p in per if p["band_difference_db"][name] is not None]

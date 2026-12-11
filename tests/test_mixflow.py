@@ -184,6 +184,18 @@ def test_stops_if_the_master_wont_take_the_profile(setup):
     assert "start-over" not in hub.commands   # nothing changed
 
 
+def test_unreadable_reference_doesnt_stop_the_plan(setup):
+    cd, hub, refs, n = setup
+    (refs / "ref.wav").unlink()
+    d = refs / "Earshot"; d.mkdir()
+    (d / "01 Wait.m4a").write_bytes(b"not audio")   # Overlord can't read it (The Master can)
+    job = mixflow.MixJob(cd)
+    job.start("plan", str(refs), "Earshot")
+    st = wait(job)
+    assert st["state"] == "waiting_for_approval", st
+    assert any("couldn't read reference 01 Wait.m4a" in line for line in st["progress"])
+
+
 def test_refuses_without_new_master(setup, monkeypatch):
     cd, hub, refs, n = setup
     monkeypatch.setattr(hub, "report", lambda: {"stage": "x"})  # an older Master: no my_profiles
