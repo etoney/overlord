@@ -51,15 +51,26 @@ def osascript(script: str, timeout: float = 20) -> str:
 def process_name() -> str:
     if env := os.environ.get("OVERLORD_APP_PROCESS"):
         return env
-    out = osascript('tell application "System Events" to get name of every process whose background only is false')
-    running = [n.strip() for n in out.split(",")]
+    names = osascript('tell application "System Events" to get name of every process whose background only is false')
+    ids = osascript('tell application "System Events" to get bundle identifier of every process whose background only is false')
+    running = [n.strip() for n in names.split(", ")]
+    bundles = [b.strip() for b in ids.split(", ")]
     for cand in APP_CANDIDATES:
         if cand in running:
             return cand
     for n in running:
         if "studio pro" in n.lower() or "studio one" in n.lower():
             return n
-    raise AutomationError("Studio Pro doesn't appear to be running")
+    if len(bundles) == len(running):
+        for n, b in zip(running, bundles):
+            bl = b.lower()
+            if "presonus" in bl or "fender" in bl or "studiopro" in bl or "studioone" in bl:
+                return n
+    pairs = [f"{n} ({b})" for n, b in zip(running, bundles)] if len(bundles) == len(running) else running
+    raise AutomationError(
+        "Couldn't find Studio Pro among the running apps. Set OVERLORD_APP_PROCESS to its name. "
+        f"Running apps: {pairs}"
+    )
 
 
 def activate() -> str:
