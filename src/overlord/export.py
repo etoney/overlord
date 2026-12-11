@@ -47,6 +47,9 @@ def list_bounces(limit: int = 20) -> list[dict]:
 
 def latest_bounce() -> Path | None:
     files = _audio_files(config.bounce_dir())
+    sd = song_dir()
+    if sd is not None and (sd / "Mixdown").is_dir():
+        files.update(_audio_files(sd / "Mixdown"))
     if not files:
         return None
     return max(files.items(), key=lambda kv: kv[1][0])[0]
@@ -61,6 +64,16 @@ def _session_name() -> str | None:
     except studio_app.AutomationError:
         pass
     return None
+
+
+def song_dir() -> Path | None:
+    """The open song's own folder (wherever it is: an external drive, a network share), from the song
+    file's path that Studio Pro's window gives macOS. Its Mixdown folder is where exports land by default."""
+    try:
+        p = studio_app.song_path()
+    except studio_app.AutomationError:
+        return None
+    return p.parent if p is not None and p.parent.is_dir() else None
 
 
 def _search_roots() -> list[Path]:
@@ -116,7 +129,7 @@ def wav_seconds(path: Path) -> float | None:
 _SKIP_PARTS = {"media", "cache", "caches", "freeze", "bounces", "references", "library"}
 
 
-def _find_elsewhere(started: float, folder: Path, session: str | None) -> list[Path]:
+def _find_elsewhere(started: float, folder: Path, session: str | None, song: Path | None = None) -> list[Path]:
     """A bounce Studio Pro saved somewhere other than the bounce folder: an audio file made
     since the export started. It counts when it's in Studio Pro's export folder (as Overlord last
     saw it), in a Mixdown folder, named after the song, or a WAV at least 20 s long outside a
@@ -126,6 +139,14 @@ def _find_elsewhere(started: float, folder: Path, session: str | None) -> list[P
     hits: set[Path] = set()
     if known:
         hits.update(p for p in known.iterdir() if p.is_file())
+    in_song: set[Path] = set()
+    if song is not None:   # the open song's own folder (any drive or share): anything new outside its audio pool
+        for dirpath, dirnames, filenames in os.walk(song):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in _SKIP_PARTS
+                           and len(Path(dirpath, d).relative_to(song).parts) <= 3]
+            for f in filenames:
+                in_song.add(Path(dirpath) / f)
+        hits.update(in_song)
     age = int(time.time() - started) + 5
     try:
         r = subprocess.run(["mdfind", "-onlyin", str(Path.home()),
@@ -154,7 +175,7 @@ def _find_elsewhere(started: float, folder: Path, session: str | None) -> list[P
             st = p.stat()
             if max(st.st_mtime, getattr(st, "st_birthtime", st.st_mtime)) < started - 1:
                 continue
-            in_known = known is not None and rp.parent == known.resolve()
+            in_known = (known is not None and rp.parent == known.resolve()) or p in in_song
             named = bool(session) and session.lower() in p.stem.lower()
             mixdown = p.parent.name.lower() == "mixdown"
             inside_song = any(part.lower() in _SKIP_PARTS for part in rp.parts[:-1])
@@ -194,6 +215,7 @@ def export(kind: str = "mixdown", timeout: float = 900, press_return: bool = Tru
         raise ValueError("kind must be 'mixdown' or 'stems'")
     folder = config.bounce_dir()
     session = _session_name()
+    song = song_dir()
     kept = protect_previous(folder, session) if kind == "mixdown" else []
     custom = config.load_settings().get(f"export_{kind}_menu")
     candidates = [custom] if custom else DEFAULT_MENUS[kind]
@@ -241,19 +263,20 @@ def export(kind: str = "mixdown", timeout: float = 900, press_return: bool = Tru
                 pass
         if time.time() >= next_search:  # the dialog saved it somewhere else
             next_search = time.time() + 5.0
-            found = {p: (p.stat().st_mtime, p.stat().st_size) for p in _find_elsewhere(started, folder, session) if p.exists()}
+            found = {p: (p.stat().st_mtime, p.stat().st_size) for p in _find_elsewhere(started, folder, session, song) if p.exists()}
             if found != elsewhere:
                 elsewhere, elsewhere_change = found, time.time()
             elif found and elsewhere_change and time.time() - elsewhere_change >= max(settle, 5.0):
                 where = sorted({str(p.parent) for p in found})
-                if len(where) == 1:
-                    set_studio_export_dir(where[0])  # watch it straight away next time
+                inside_song = song is not None and all(p.resolve().is_relative_to(song.resolve()) for p in found)
+                if len(where) == 1 and not inside_song:
+                    set_studio_export_dir(where[0])  # a fixed export folder: watch it straight away next time
                 notes.append("Studio Pro exported to " + ", ".join(where) + "; used the file there")
                 seen = dict(found)
                 break
     if not seen:
         raise TimeoutError(
-            f"no new audio appeared in {folder} (or anywhere in Documents, Music or Desktop) within "
+            f"no new audio appeared in {folder}" + (f", the song's folder {song}" if song else "") + " (or anywhere in Documents, Music or Desktop) within "
             f"{int(timeout)} s. The export dialog may still be open waiting for OK."
         )
     files = sorted(seen)

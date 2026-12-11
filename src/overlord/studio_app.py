@@ -250,6 +250,28 @@ def inspect_front_window(limit: int = 400) -> dict:
     return {"window": window, "elements": elements}
 
 
+def song_path():
+    """The open song's file (its window tells macOS where the .song is), or None.
+    e.g. /Volumes/Drive/Studio One/Songs/My Song/My Song.song"""
+    from pathlib import Path
+    from urllib.parse import unquote, urlparse
+    name = process_name()
+    out = osascript(
+        f'tell application "System Events" to tell process {_q(name)}\n'
+        '  repeat with w in windows\n'
+        '    try\n'
+        '      set d to value of attribute "AXDocument" of w\n'
+        '      if d is not missing value and d is not "" then return d as text\n'
+        '    end try\n'
+        '  end repeat\n'
+        'end tell\n'
+        'return ""')
+    url = out.strip()
+    if not url.startswith("file://"):
+        return None
+    return Path(unquote(urlparse(url).path))
+
+
 def dialogs() -> list[dict]:
     """Every window and sheet of Studio Pro with its text and button names."""
     name = process_name()

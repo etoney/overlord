@@ -164,3 +164,28 @@ def test_export_search_leaves_song_media_alone(tmp_path, monkeypatch):
     _wav(other / "blip.wav", 2)                    # a short sound: no
     found = export._find_elsewhere(started, bounces, "New Song")
     assert sorted(p.name for p in found) == ["Before.wav", "Take.wav"]
+
+
+def test_bounce_found_in_the_open_songs_folder_on_any_drive(tmp_path, monkeypatch):
+    """The song lives on an external drive: its Mixdown folder is found from the song file's path,
+    and it isn't remembered as a fixed export folder (it changes with every song)."""
+    import time as _t
+    from overlord import config, export, studio_app
+    settings = {}
+    monkeypatch.setattr(config, "load_settings", lambda: dict(settings))
+    monkeypatch.setattr(config, "save_settings", lambda s: (settings.clear(), settings.update(s)))
+    bounces = tmp_path / "Overlord" / "Bounces"; bounces.mkdir(parents=True)
+    song = tmp_path / "Volumes" / "Castle Danger Music" / "Songs" / "The Apprehended (Praxctive Mix)"
+    (song / "Media").mkdir(parents=True); (song / "Mixdown").mkdir()
+    monkeypatch.setattr(config, "bounce_dir", lambda: bounces)
+    monkeypatch.setattr(export, "_search_roots", lambda: [])
+    monkeypatch.setattr(export.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    started = _t.time()
+    _wav(song / "Media" / "Gtr L.wav", 60)                     # the song's own audio: never
+    _wav(song / "Mixdown" / "Mix 3.wav", 5)                    # short, unnamed, but in the song's folder: yes
+    found = export._find_elsewhere(started, bounces, "Some Other Name", song)
+    assert [p.name for p in found] == ["Mix 3.wav"]
+
+    monkeypatch.setattr(studio_app, "song_path", lambda: song / "The Apprehended (Praxctive Mix).song")
+    assert export.song_dir() == song
+    assert export.latest_bounce() == song / "Mixdown" / "Mix 3.wav"

@@ -83,8 +83,13 @@ System Settings > Privacy & Security > **Accessibility** > turn on **Claude**.
 
 ### 6. Exports (nothing to set up)
 
-Export wherever you like. Overlord watches its bounce folder (`~/Music/Overlord/Bounces`) and also
-looks for the new file in Documents, Music and Desktop: in the folder set in Studio Pro's export
+Songs on an external drive or a network share: give Claude access once (System Settings > Privacy &
+Security > Full Disk Access > + > Claude), then quit and reopen Claude.
+
+
+Export wherever you like. Overlord asks Studio Pro where the open song is saved, so it always checks that
+song's own folder (its Mixdown folder by default), on any drive or network share. It also watches its
+bounce folder (`~/Music/Overlord/Bounces`) and looks for the new file in Documents, Music and Desktop: in the folder set in Studio Pro's export
 settings, a song's Mixdown folder, or any new WAV of the song's length. It uses the file where it is
 and remembers that folder for next time (ask Claude to "set the export folder" to tell it up front).
 
