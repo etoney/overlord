@@ -1,0 +1,82 @@
+"""Bouncing from Studio Pro: open the export dialog, confirm it, wait for the file.
+
+Studio Pro remembers the export dialog's last settings, so set it up once
+(location = the Overlord bounce folder, WAV, 24-bit) and Overlord can then
+re-export with one call.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from . import config, studio_app
+from .audio_io import AUDIO_EXTENSIONS
+
+DEFAULT_MENUS = {
+    "mixdown": ["Song", "Export Mixdown"],
+    "stems": ["Song", "Export Stems"],
+}
+
+
+def _audio_files(folder: Path) -> dict[Path, tuple[float, int]]:
+    out = {}
+    for p in folder.rglob("*"):
+        if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS and not p.name.startswith("."):
+            st = p.stat()
+            out[p] = (st.st_mtime, st.st_size)
+    return out
+
+
+def list_bounces(limit: int = 20) -> list[dict]:
+    files = _audio_files(config.bounce_dir())
+    newest = sorted(files.items(), key=lambda kv: -kv[1][0])[:limit]
+    return [{"path": str(p), "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(m)),
+             "mb": round(s / 1e6, 1)} for p, (m, s) in newest]
+
+
+def latest_bounce() -> Path | None:
+    files = _audio_files(config.bounce_dir())
+    if not files:
+        return None
+    return max(files.items(), key=lambda kv: kv[1][0])[0]
+
+
+def export(kind: str = "mixdown", timeout: float = 900, press_return: bool = True,
+           settle: float = 2.5) -> dict:
+    if kind not in DEFAULT_MENUS:
+        raise ValueError("kind must be 'mixdown' or 'stems'")
+    folder = config.bounce_dir()
+    menu = config.load_settings().get(f"export_{kind}_menu") or DEFAULT_MENUS[kind]
+    before = _audio_files(folder)
+    started = time.time()
+
+    path = studio_app.click_menu(menu)
+    if press_return:
+        time.sleep(2.0)  # let the dialog open
+        studio_app.key("return")
+
+    deadline = started + timeout
+    seen: dict[Path, tuple[float, int]] = {}
+    last_change = None
+    while time.time() < deadline:
+        time.sleep(0.5)
+        now_files = _audio_files(folder)
+        fresh = {p: v for p, v in now_files.items() if p not in before or v != before[p]}
+        if fresh != seen:
+            seen = fresh
+            last_change = time.time()
+        elif seen and last_change and time.time() - last_change >= settle:
+            break
+    if not seen:
+        raise TimeoutError(
+            f"no new audio appeared in {folder} within {int(timeout)} s. Check the export dialog's "
+            "location is set to this folder (or the dialog may still be open waiting for OK)."
+        )
+    files = sorted(seen)
+    return {
+        "menu": " > ".join(path),
+        "folder": str(folder),
+        "files": [str(p) for p in files],
+        "seconds": round(time.time() - started, 1),
+    }

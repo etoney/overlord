@@ -1,0 +1,151 @@
+"""Driving Studio Pro's menus and keyboard on macOS (System Events / AppleScript).
+
+Needs Accessibility permission for the app that runs Overlord (the Claude
+desktop app): System Settings > Privacy & Security > Accessibility.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import time
+
+APP_CANDIDATES = ["Studio Pro", "Fender Studio Pro", "Studio One"]
+
+KEY_CODES = {
+    "return": 36, "enter": 76, "escape": 53, "esc": 53, "tab": 48, "space": 49, "delete": 51,
+    "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119,
+    **{f"f{i}": c for i, c in zip(range(1, 13), [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111])},
+}
+MODIFIERS = {"cmd": "command down", "command": "command down", "shift": "shift down",
+             "opt": "option down", "option": "option down", "alt": "option down",
+             "ctrl": "control down", "control": "control down"}
+
+
+class AutomationError(RuntimeError):
+    pass
+
+
+def _q(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def osascript(script: str, timeout: float = 20) -> str:
+    if sys.platform != "darwin":
+        raise AutomationError("menu and keyboard control is only available on macOS")
+    try:
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise AutomationError("AppleScript timed out") from exc
+    if r.returncode != 0:
+        err = r.stderr.strip()
+        if "-1719" in err or "-25211" in err or "assistive access" in err.lower():
+            err += ("\nOverlord needs Accessibility permission: System Settings > Privacy & Security > "
+                    "Accessibility, then turn on the Claude app.")
+        raise AutomationError(err)
+    return r.stdout.strip()
+
+
+def process_name() -> str:
+    if env := os.environ.get("OVERLORD_APP_PROCESS"):
+        return env
+    out = osascript('tell application "System Events" to get name of every process whose background only is false')
+    running = [n.strip() for n in out.split(",")]
+    for cand in APP_CANDIDATES:
+        if cand in running:
+            return cand
+    for n in running:
+        if "studio pro" in n.lower() or "studio one" in n.lower():
+            return n
+    raise AutomationError("Studio Pro doesn't appear to be running")
+
+
+def activate() -> str:
+    name = process_name()
+    osascript(f'tell application "System Events" to tell process {_q(name)} to set frontmost to true')
+    time.sleep(0.3)
+    return name
+
+
+def _norm_item(text: str) -> str:
+    return re.sub(r"[.…\s]+$", "", text.strip()).lower()
+
+
+def menu_items(menu_path: list[str]) -> list[str]:
+    """Item names of a menu, e.g. ['Song'] or ['Song', 'Export']. Separators are skipped."""
+    name = process_name()
+    ref = _menu_ref(menu_path)
+    out = osascript(
+        f'tell application "System Events" to tell process {_q(name)} to get name of every menu item of {ref}'
+    )
+    return [i.strip() for i in out.split(", ") if i.strip() and i.strip() != "missing value"]
+
+
+def menu_bar() -> list[str]:
+    name = process_name()
+    out = osascript(f'tell application "System Events" to tell process {_q(name)} to get name of every menu bar item of menu bar 1')
+    return [i.strip() for i in out.split(", ") if i.strip()]
+
+
+def _menu_ref(path: list[str]) -> str:
+    ref = f"menu 1 of menu bar item {_q(path[0])} of menu bar 1"
+    for item in path[1:]:
+        ref = f"menu 1 of menu item {_q(item)} of {ref}"
+    return ref
+
+
+def resolve_menu_path(path: list[str]) -> list[str]:
+    """Match each level loosely ('export mixdown' finds 'Export Mixdown…')."""
+    bar = menu_bar()
+    first = next((b for b in bar if _norm_item(b) == _norm_item(path[0])), None)
+    if not first:
+        raise AutomationError(f"no menu '{path[0]}'. Menus: {bar}")
+    resolved = [first]
+    for want in path[1:]:
+        items = menu_items(resolved)
+        w = _norm_item(want)
+        hit = next((i for i in items if _norm_item(i) == w), None) or \
+            next((i for i in items if _norm_item(i).startswith(w)), None)
+        if not hit:
+            raise AutomationError(f"no item '{want}' in {' > '.join(resolved)}. Items: {items}")
+        resolved.append(hit)
+    return resolved
+
+
+def click_menu(path: list[str]) -> list[str]:
+    path = resolve_menu_path(path)
+    name = activate()
+    item = path[-1]
+    parent = _menu_ref(path[:-1])
+    osascript(f'tell application "System Events" to tell process {_q(name)} to click menu item {_q(item)} of {parent}')
+    return path
+
+
+def key(combo: str) -> str:
+    """'return', 'cmd+s', 'shift+cmd+e', 'space', 'f2' ..."""
+    parts = [p.strip().lower() for p in combo.split("+") if p.strip()]
+    if not parts:
+        raise ValueError("empty key combo")
+    mods = [MODIFIERS[p] for p in parts[:-1] if p in MODIFIERS]
+    unknown = [p for p in parts[:-1] if p not in MODIFIERS]
+    if unknown:
+        raise ValueError(f"unknown modifier(s) {unknown}; use cmd, shift, opt, ctrl")
+    k = parts[-1]
+    using = f" using {{{', '.join(mods)}}}" if mods else ""
+    name = activate()
+    if k in KEY_CODES:
+        action = f"key code {KEY_CODES[k]}{using}"
+    elif len(k) == 1:
+        action = f"keystroke {_q(k)}{using}"
+    else:
+        raise ValueError(f"unknown key '{k}'")
+    osascript(f'tell application "System Events" to tell process {_q(name)} to {action}')
+    return combo
+
+
+def windows() -> list[str]:
+    name = process_name()
+    out = osascript(f'tell application "System Events" to tell process {_q(name)} to get name of every window')
+    return [w.strip() for w in out.split(", ") if w.strip() and w.strip() != "missing value"]

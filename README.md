@@ -1,0 +1,142 @@
+# Overlord
+
+**Let Claude drive Fender Studio Pro, and measure your mix.**
+A free MCP server by [Castle Danger Music Company](https://castledangermusic.com). *We make music.*
+
+Overlord connects Claude (or any app that supports MCP) to Studio Pro without a browser and without
+clicking around the screen:
+
+- **Mixer control** through a virtual Mackie Control surface: faders (in dB), pan, mute, solo,
+  record-arm, select, banking, transport, and the 8 knobs (pan, sends, plugin parameters, EQ).
+- **Menus and shortcuts**: any Studio Pro menu command or key combo.
+- **Bouncing**: export the mixdown or stems and wait for the files.
+- **Measuring**: loudness (LUFS, range), true peak, clipping, dynamics, tone by band, stereo width
+  and phase. Compares your mix to a reference song, and finds stems fighting over the same frequencies.
+
+Claude can't hear. It mixes the way an engineer with a meter bridge would: change something, bounce,
+measure against a reference, adjust. Your ears make the final call.
+
+Everything runs on your own computer, with your own Claude account. Overlord has no accounts, keys
+or servers of its own.
+
+---
+
+## Setup (Mac)
+
+### 1. Install uv
+
+uv runs Overlord and installs what it needs. In Terminal:
+
+```sh
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+### 2. Get Overlord
+
+```sh
+git clone https://github.com/etoney/overlord.git ~/overlord
+cd ~/overlord
+uv run overlord
+```
+
+The first run installs everything. When you see `MIDI open: virtual port 'Overlord'`, it works.
+Press Ctrl+C to stop it.
+
+### 3. Add it to the Claude desktop app
+
+Claude > Settings > Developer > **Edit Config**, and add `overlord` to `claude_desktop_config.json`
+(replace `YOU` with your Mac user name; `which uv` in Terminal shows uv's path):
+
+```json
+{
+  "mcpServers": {
+    "overlord": {
+      "command": "/Users/YOU/.local/bin/uv",
+      "args": ["--directory", "/Users/YOU/overlord", "run", "overlord"]
+    }
+  }
+}
+```
+
+Quit and reopen Claude.
+
+### 4. Connect Studio Pro
+
+Keep Claude open (Overlord's MIDI port only exists while it runs), then in Studio Pro:
+
+1. **Studio Pro > Settings > External Devices > Add...**
+2. Choose **Mackie > Control**.
+3. Set **Receive From: Overlord** and **Send To: Overlord**, then OK.
+4. In the Mixer, open the **Banks** pane and make sure the tracks you want are in the **Remote** bank.
+
+Ask Claude "Check Overlord's status." It should say Studio Pro is connected.
+
+### 5. Allow menu control (for bouncing)
+
+System Settings > Privacy & Security > **Accessibility** > turn on **Claude**.
+
+### 6. Point exports at the bounce folder (one time)
+
+Open **Song > Export Mixdown** once and set the location to `~/Music/Overlord/Bounces`
+(WAV, 24-bit, the song's sample rate), then export. Studio Pro remembers these settings, so Claude can
+re-bounce with one command from then on. Do the same for **Export Stems** if you'll use stems.
+
+### 7. Calibrate the faders (one time)
+
+Studio Pro doesn't tell control surfaces what dB a fader position means, so Overlord starts with an
+estimate. Ask Claude to "calibrate Overlord's faders." It moves one fader to several positions and you
+tell it what dB the mixer shows (or Claude reads it off your screen). After that, dB values match.
+
+---
+
+## Using it
+
+Some things to ask Claude:
+
+- "Show me the mixer."
+- "Bounce the song and compare it to `~/Music/References/song.wav`."
+- "Pull the rhythm guitars down 1.5 dB and pan them 70 left and right."
+- "Export stems and tell me which tracks are fighting in the low mids."
+- "Select the bass, switch the knobs to plugin mode, and set the compressor threshold to -18."
+
+Tips:
+
+- The surface's display shortens track names to about 6 letters. Names that start the same
+  ("Rhythm L", "Rhythm R") can't be told apart, so Claude will use strip numbers or ask. Names that
+  differ early ("L Rhythm", "R Rhythm") work best.
+- Save your song before letting Claude make a batch of changes. Undo works too.
+
+## Always-on MIDI (optional)
+
+The virtual port disappears when Claude quits, so Studio Pro may lose the connection. For a permanent
+connection, use two IAC buses:
+
+1. Audio MIDI Setup > Window > Show MIDI Studio > double-click **IAC Driver** > tick
+   "Device is online". Add two ports: `Overlord In` and `Overlord Out`.
+2. In Studio Pro's Mackie Control device: **Send To: IAC Driver Overlord In**,
+   **Receive From: IAC Driver Overlord Out**.
+3. Add to Overlord's entry in `claude_desktop_config.json`:
+
+```json
+"env": { "OVERLORD_MIDI_IN": "Overlord In", "OVERLORD_MIDI_OUT": "Overlord Out" }
+```
+
+## Settings
+
+| Variable | Default | |
+|---|---|---|
+| `OVERLORD_BOUNCE_DIR` | `~/Music/Overlord/Bounces` | Where Studio Pro exports and Overlord looks |
+| `OVERLORD_MIDI_IN` / `OVERLORD_MIDI_OUT` | (virtual port) | Use existing MIDI ports instead |
+| `OVERLORD_PORT_NAME` | `Overlord` | Name of the virtual port |
+| `OVERLORD_APP_PROCESS` | auto | Studio Pro's process name, if auto-detect fails |
+| `OVERLORD_DATA_DIR` | `~/Library/Application Support/Overlord` | Calibration and settings |
+
+## Development
+
+```sh
+uv run --group dev pytest
+```
+
+The tests use a pretend Studio Pro (`tests/fake_host.py`), so they run anywhere.
+
+Bugs: the bug tracker on [castledangermusic.com](https://castledangermusic.com).

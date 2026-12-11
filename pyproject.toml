@@ -1,0 +1,33 @@
+[project]
+name = "overlord"
+version = "0.1.0"
+description = "MCP server that lets Claude control Fender Studio Pro and measure mixes - by Castle Danger Music Company"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Castle Danger Music Company", email = "danger@castledangermusic.com" }]
+dependencies = [
+    "mcp>=2.0,<3",
+    "python-rtmidi>=1.5",
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "soundfile>=0.12",
+]
+
+[project.urls]
+Homepage = "https://castledangermusic.com"
+
+[project.scripts]
+overlord = "overlord.server:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/overlord"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]

@@ -1,0 +1,309 @@
+"""Overlord MCP server: Fender Studio Pro control and mix analysis for Claude.
+
+Run with `overlord` (or `python -m overlord`). Speaks MCP over stdio.
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import sys
+from typing import Annotated, Literal
+
+import anyio
+from pydantic import Field
+
+from . import __version__, analysis, config, export, studio_app
+from .mcu import BUTTONS, MASTER, MCUSurface
+from .midi_port import MidiLink
+from .mixer import Mixer
+
+logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="overlord %(levelname)s: %(message)s")
+log = logging.getLogger("overlord")
+
+INSTRUCTIONS = """\
+Overlord controls Fender Studio Pro through a virtual Mackie Control surface,
+drives its menus, bounces the song, and measures audio. You cannot hear the
+audio: judge it with the analysis tools and the user's ears.
+
+Mixing loop: get_mixer -> change faders/pan/knobs -> export_mixdown ->
+compare_to_reference (or analyze_audio) -> adjust -> repeat. Make small moves
+(1-2 dB) and re-measure. Tell the user what you changed and why.
+
+- The surface shows 8 channels at a time ("strips"); tracks can be named and
+  Overlord banks to them. Only tracks in Studio Pro's Remote Bank are reachable.
+- Fader dB values are estimates until calibrate_fader has been run.
+- Ask before recording, before exporting over a file the user cares about,
+  and before menu commands that delete or overwrite. Suggest saving the song
+  (press_keys cmd+s) before a big batch of changes.
+- Plugin parameters: knob_mode 'plugin' with the track selected maps the
+  selected channel's insert parameters to the 8 knobs; read their names and
+  values with get_mixer (name/display rows) and use set_knob_value.
+"""
+
+Track = Annotated[str, Field(description="Track name as shown in Studio Pro (partial is fine), a strip number 1-8, or 'master'")]
+
+mcp_server = None
+surface: MCUSurface | None = None
+mixer: Mixer | None = None
+link: MidiLink | None = None
+
+
+EXPECTED_ERRORS = (ValueError, LookupError, RuntimeError, OSError, TimeoutError, studio_app.AutomationError)
+
+
+def _blocking(fn):
+    """Run a tool body in a worker thread (keeps the server responsive) and turn
+    expected failures into messages the model can read and act on."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        try:
+            return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kwargs))
+        except EXPECTED_ERRORS as exc:
+            raise ToolError(str(exc)) from exc
+    return wrapper
+
+
+def _need_surface() -> tuple[MCUSurface, Mixer]:
+    if surface is None or mixer is None or link is None or link.midi_out is None:
+        msg = link.error if link and link.error else "MIDI isn't connected"
+        raise RuntimeError(f"{msg}. See overlord_status for setup help.")
+    if not surface.state.host_seen:
+        raise RuntimeError(
+            "Studio Pro hasn't talked to Overlord yet. In Studio Pro: Settings > External Devices > Add > "
+            "Mackie > Control, with Receive From and Send To set to the Overlord port."
+        )
+    return surface, mixer
+
+
+def build_server():
+    from mcp.server.mcpserver import MCPServer
+
+    app = MCPServer(name="overlord", title="Overlord", version=__version__, instructions=INSTRUCTIONS,
+                    website_url="https://castledangermusic.com")
+
+    # ------------------------------------------------------------- status
+    @app.tool(description="Connection status: MIDI port, whether Studio Pro is talking, bounce folder, calibration.")
+    @_blocking
+    def overlord_status() -> dict:
+        state = surface.state if surface else None
+        return {
+            "version": __version__,
+            "midi": link.description if link else None,
+            "midi_error": link.error if link else None,
+            "studio_pro_connected": bool(state and state.host_seen),
+            "messages_from_studio_pro": state.messages_in if state else 0,
+            "bounce_folder": str(config.bounce_dir()),
+            "fader_calibrated": mixer.is_calibrated() if mixer else False,
+            "settings_folder": str(config.data_dir()),
+        }
+
+    @app.tool(description="List the MIDI inputs and outputs on this computer (to troubleshoot the connection).")
+    @_blocking
+    def midi_ports() -> dict:
+        return link.ports() if link else {}
+
+    # -------------------------------------------------------------- mixer
+    @app.tool(description="The 8 channels currently on the surface: names, display values, fader positions/dB, mute/solo/arm/select, meters, plus the master fader.")
+    @_blocking
+    def get_mixer() -> dict:
+        s, m = _need_surface()
+        snap = s.snapshot()
+        for st in snap["strips"]:
+            st["fader_db"] = round(m.pos_to_db(st["fader"]), 2) if st["fader"] is not None else None
+        if snap["master_fader"] is not None:
+            snap["master_db"] = round(m.pos_to_db(snap["master_fader"]), 2)
+        snap["knob_mode"] = m.knob_mode
+        snap["db_is_estimate"] = not m.is_calibrated()
+        return snap
+
+    @app.tool(description="Set a track's fader. Give exactly one of db (absolute), change_db (relative), or position (0-1 raw).")
+    @_blocking
+    def set_fader(track: Track,
+                  db: Annotated[float | None, Field(description="Target level in dB, e.g. -6")] = None,
+                  change_db: Annotated[float | None, Field(description="Relative change in dB, e.g. -1.5")] = None,
+                  position: Annotated[float | None, Field(ge=0, le=1, description="Raw fader position 0-1")] = None) -> dict:
+        _, m = _need_surface()
+        if sum(v is not None for v in (db, change_db, position)) != 1:
+            raise ValueError("give exactly one of db, change_db, position")
+        strip = m.resolve(track)
+        if position is not None:
+            surface.set_fader(strip, position)
+            surface.wait_quiet()
+            return m.fader_info(strip)
+        if change_db is not None:
+            return m.nudge_fader_db(strip, change_db)
+        return m.set_fader_db(strip, db)
+
+    @app.tool(description="Set a track's pan: -100 hard left, 0 center, 100 hard right. Closes the loop on Studio Pro's pan readout.")
+    @_blocking
+    def set_pan(track: Track, pan: Annotated[float, Field(ge=-100, le=100)]) -> dict:
+        _, m = _need_surface()
+        strip = m.resolve(track)
+        if strip == MASTER:
+            raise ValueError("the master has no pan on the surface")
+        return m.set_pan(strip, pan)
+
+    @app.tool(description="Turn mute, solo, record-arm or select on/off for a track (omit 'on' to toggle).")
+    @_blocking
+    def set_switch(track: Track, switch: Literal["mute", "solo", "rec", "select"], on: bool | None = None) -> dict:
+        _, m = _need_surface()
+        strip = m.resolve(track)
+        if strip == MASTER:
+            raise ValueError("not available on the master")
+        state = m.set_button(switch, strip, on)
+        return {"track": m.names()[strip], "strip": strip + 1, switch: state}
+
+    @app.tool(description="Choose what the 8 knobs control: pan, send, plugin (inserts of the selected track), eq, track, instrument.")
+    @_blocking
+    def knob_mode(mode: Literal["pan", "send", "plugin", "eq", "track", "instrument"]) -> dict:
+        s, m = _need_surface()
+        m.set_knob_mode(mode)
+        return {"knob_mode": mode, "names": s.lcd_cells(0), "values": s.lcd_cells(1)}
+
+    @app.tool(description="Turn one knob (strip 1-8) by relative ticks; returns what the display shows afterwards.")
+    @_blocking
+    def turn_knob(strip: Annotated[int, Field(ge=1, le=8)], ticks: Annotated[int, Field(ge=-200, le=200)]) -> dict:
+        s, _ = _need_surface()
+        s.turn_knob(strip - 1, ticks)
+        s.wait_quiet()
+        return {"strip": strip, "name": s.lcd_cells(0)[strip - 1], "display": s.lcd_cells(1)[strip - 1]}
+
+    @app.tool(description="Turn a knob until its display reads the target number (e.g. a plugin threshold of -18). Works for any knob mode whose display shows a number.")
+    @_blocking
+    def set_knob_value(strip: Annotated[int, Field(ge=1, le=8)], target: float,
+                       tolerance: Annotated[float, Field(gt=0)] = 0.5) -> dict:
+        _, m = _need_surface()
+        return m.set_knob_to(strip - 1, target, tolerance=tolerance)
+
+    @app.tool(description="Bank the surface to other channels: by 8 ('bank') or by 1 ('channel').")
+    @_blocking
+    def bank(direction: Literal["left", "right"], by: Literal["bank", "channel"] = "bank") -> dict:
+        s, _ = _need_surface()
+        s.press_named(f"{by}_{direction}")
+        s.wait_quiet(0.2, 2.0)
+        return {"names": s.lcd_cells(0)}
+
+    @app.tool(description="Transport: play, stop, record, rewind, fast_forward, cycle (loop), click (metronome), marker.")
+    @_blocking
+    def transport(action: Literal["play", "stop", "record", "rewind", "fast_forward", "cycle", "click", "marker"]) -> dict:
+        s, _ = _need_surface()
+        s.press_named(action)
+        return {"pressed": action}
+
+    @app.tool(description="Press any Mackie Control button by name (see the list in the error if unsure), e.g. 'undo', 'save', 'f1', 'flip', 'name_value'.")
+    @_blocking
+    def press_button(name: str) -> dict:
+        s, _ = _need_surface()
+        if name not in BUTTONS:
+            raise ValueError(f"unknown button. Options: {sorted(BUTTONS)}")
+        s.press_named(name)
+        s.wait_quiet()
+        return {"pressed": name, "names": s.lcd_cells(0), "values": s.lcd_cells(1)}
+
+    @app.tool(description="Make Studio Pro resend track names and fader positions to the surface.")
+    @_blocking
+    def refresh_surface() -> dict:
+        s, m = _need_surface()
+        m.refresh()
+        return {"names": s.lcd_cells(0)}
+
+    @app.tool(description="Save the fader curve so dB values match Studio Pro's mixer. points = [[position 0-1, dB shown in Studio Pro], ...], at least 3, ideally 8+ spread from bottom to top.")
+    @_blocking
+    def calibrate_fader(points: list[tuple[float, float]]) -> dict:
+        if mixer is None:
+            raise RuntimeError("not started")
+        mixer.save_fader_curve(points)
+        return {"saved_points": mixer.fader_curve()}
+
+    # ---------------------------------------------------- Studio Pro app
+    @app.tool(description="List a Studio Pro menu's items, e.g. ['Song'] or ['Song','Export']. Empty list returns the menu bar.")
+    @_blocking
+    def list_menu(path: list[str] | None = None) -> dict:
+        if not path:
+            return {"menu_bar": studio_app.menu_bar()}
+        resolved = studio_app.resolve_menu_path(path)
+        return {"menu": resolved, "items": studio_app.menu_items(resolved)}
+
+    @app.tool(description="Click a Studio Pro menu command, e.g. ['Edit','Undo'] or ['Song','Export Mixdown']. Matching is loose.")
+    @_blocking
+    def click_menu(path: list[str]) -> dict:
+        return {"clicked": studio_app.click_menu(path)}
+
+    @app.tool(description="Send a keyboard shortcut to Studio Pro, e.g. 'cmd+s', 'space', 'return', 'escape', 'shift+cmd+e'.")
+    @_blocking
+    def press_keys(combo: str) -> dict:
+        return {"pressed": studio_app.key(combo), "windows": studio_app.windows()}
+
+    # -------------------------------------------------------- bounce & measure
+    @app.tool(description="Bounce the song (Song > Export Mixdown, confirms the dialog) and wait for the file in the bounce folder. Returns the file and a quick analysis.")
+    @_blocking
+    def export_mixdown(timeout_s: Annotated[int, Field(ge=10, le=3600)] = 900, analyze: bool = True) -> dict:
+        out = export.export("mixdown", timeout=timeout_s)
+        if analyze and out["files"]:
+            rep = analysis.analyze_file(out["files"][-1])
+            out["analysis"] = {k: rep[k] for k in ("loudness", "peaks", "dynamics", "notes")}
+        return out
+
+    @app.tool(description="Export stems (Song > Export Stems, confirms the dialog) and wait for the files.")
+    @_blocking
+    def export_stems(timeout_s: Annotated[int, Field(ge=10, le=3600)] = 1800) -> dict:
+        return export.export("stems", timeout=timeout_s)
+
+    @app.tool(description="Newest audio files in the bounce folder.")
+    @_blocking
+    def list_bounces(limit: Annotated[int, Field(ge=1, le=200)] = 20) -> dict:
+        return {"folder": str(config.bounce_dir()), "files": export.list_bounces(limit)}
+
+    @app.tool(description="Measure an audio file: loudness (LUFS, range), true peak, clipping, dynamics, tonal balance by band, stereo width/phase, plus plain-language notes. Omit path for the newest bounce.")
+    @_blocking
+    def analyze_audio(path: str | None = None) -> dict:
+        target = path or export.latest_bounce()
+        if not target:
+            raise FileNotFoundError("no path given and the bounce folder is empty")
+        return analysis.analyze_file(target)
+
+    @app.tool(description="Compare a mix to a reference song, loudness-matched: tonal balance differences per band and third-octave, loudness, dynamics and width deltas, with notes. Omit mix_path for the newest bounce.")
+    @_blocking
+    def compare_to_reference(reference_path: str, mix_path: str | None = None) -> dict:
+        target = mix_path or export.latest_bounce()
+        if not target:
+            raise FileNotFoundError("no mix_path given and the bounce folder is empty")
+        return analysis.compare(target, reference_path)
+
+    @app.tool(description="Analyze a folder of stems: each stem's loudness and peak, its level relative to the sum, its main frequency band, and which stems compete in the same band.")
+    @_blocking
+    def analyze_stems(folder: str) -> dict:
+        return analysis.analyze_stems(folder)
+
+    return app
+
+
+def main() -> None:
+    global surface, mixer, link, mcp_server
+
+    def outgoing(msg):
+        if link is not None:
+            link.send(msg)
+
+    surface = MCUSurface(outgoing)
+    link = MidiLink(surface.handle)
+    link.open()
+    mixer = Mixer(surface)
+    if link.midi_out is not None:
+        try:
+            surface.enable_meters()
+        except Exception:
+            log.exception("enabling meters failed")
+    log.info("bounce folder: %s", config.bounce_dir())
+    mcp_server = build_server()
+    try:
+        mcp_server.run("stdio")
+    finally:
+        link.close()
+
+
+if __name__ == "__main__":
+    main()
