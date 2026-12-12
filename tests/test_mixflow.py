@@ -203,3 +203,15 @@ def test_refuses_without_new_master(setup, monkeypatch):
     job.start("plan", str(refs), None)
     st = wait(job)
     assert st["state"] == "failed" and "1.19" in st["error"]
+
+
+def test_stops_when_the_bounce_is_only_part_of_the_song(setup, monkeypatch):
+    cd, hub, refs, n = setup
+    real = export.export
+    monkeypatch.setattr(export, "export", lambda *a, **k: {**real(*a, **k), "bounce_seconds": 41.7,
+                                                           "short_bounce": "the bounce is 42 s but the song's audio runs 214 s: Studio Pro probably exported a loop or a selection"})
+    job = mixflow.MixJob(cd)
+    job.start("plan", str(refs), None)
+    st = wait(job, ("failed", "waiting_for_approval"))
+    assert st["state"] == "failed" and "loop or a selection" in st["error"]
+    assert "prescribe" not in hub.commands   # no plan from part of the song

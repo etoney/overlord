@@ -76,6 +76,34 @@ def song_dir() -> Path | None:
     return p.parent if p is not None and p.parent.is_dir() else None
 
 
+def song_audio_seconds(song: Path | None) -> float | None:
+    """How long the song's recorded audio runs: the longest WAV in its Media folder (None if unknown).
+    A bounce much shorter than this was most likely a loop or selection, not the whole song."""
+    if song is None or not (song / "Media").is_dir():
+        return None
+    longest = None
+    for dirpath, dirnames, filenames in os.walk(song / "Media"):
+        if len(Path(dirpath).relative_to(song / "Media").parts) >= 2:
+            dirnames[:] = []
+        for f in filenames:
+            if f.lower().endswith(".wav") and not f.startswith("."):
+                secs = wav_seconds(Path(dirpath) / f)
+                if secs is not None and (longest is None or secs > longest):
+                    longest = secs
+    return longest
+
+
+def short_bounce_warning(bounce_seconds: float | None, song_seconds: float | None) -> str | None:
+    """A warning when the bounce looks like only part of the song (Export set to a loop or selection)."""
+    if not bounce_seconds or not song_seconds:
+        return None
+    if bounce_seconds < 0.6 * song_seconds and song_seconds - bounce_seconds > 15:
+        return (f"the bounce is {bounce_seconds:.0f} s but the song's audio runs {song_seconds:.0f} s: Studio Pro probably "
+                "exported a loop or a selection. In Export Mixdown set the range to the whole song (Session content), "
+                "then run it again")
+    return None
+
+
 def _search_roots() -> list[Path]:
     home = Path.home()
     return [p for p in (home / "Documents", home / "Music", home / "Desktop") if p.is_dir()]
@@ -281,6 +309,9 @@ def export(kind: str = "mixdown", timeout: float = 900, press_return: bool = Tru
         )
     files = sorted(seen)
     overwritten = [str(p) for p in files if p in before]
+    bounce_secs = wav_seconds(files[-1]) if files else None
+    song_secs = song_audio_seconds(song) if kind == "mixdown" else None
+    warning = short_bounce_warning(bounce_secs, song_secs) if kind == "mixdown" else None
     return {
         "kept_previous_bounce_as": kept,
         "overwrote": overwritten,
@@ -288,5 +319,8 @@ def export(kind: str = "mixdown", timeout: float = 900, press_return: bool = Tru
         "folder": str(folder),
         "files": [str(p) for p in files],
         "seconds": round(time.time() - started, 1),
-        "notes": notes,
+        "bounce_seconds": round(bounce_secs, 1) if bounce_secs else None,
+        "song_audio_seconds": round(song_secs, 1) if song_secs else None,
+        "short_bounce": warning,
+        "notes": notes + ([warning] if warning else []),
     }

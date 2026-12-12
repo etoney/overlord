@@ -92,7 +92,10 @@ class MixJob:
         for note in out.get("notes", []):
             self._say(note)
         path = out["files"][-1]
-        self._say(f"bounce ready: {Path(path).name} ({out['seconds']} s)")
+        length = out.get("bounce_seconds")
+        self._say(f"bounce ready: {Path(path).name}" + (f" ({length} s of audio)" if length else f" ({out['seconds']} s)"))
+        if out.get("short_bounce"):   # only part of the song: planning from it would be wrong
+            raise RuntimeError(out["short_bounce"][0].upper() + out["short_bounce"][1:] + ".")
         return path
 
     def _compare(self, mix: str) -> dict:

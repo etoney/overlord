@@ -189,3 +189,15 @@ def test_bounce_found_in_the_open_songs_folder_on_any_drive(tmp_path, monkeypatc
     monkeypatch.setattr(studio_app, "song_path", lambda: song / "The Apprehended (Praxctive Mix).song")
     assert export.song_dir() == song
     assert export.latest_bounce() == song / "Mixdown" / "Mix 3.wav"
+
+
+def test_a_bounce_of_only_part_of_the_song_is_caught(tmp_path):
+    from overlord import export
+    song = tmp_path / "Song"; (song / "Media").mkdir(parents=True)
+    _wav(song / "Media" / "Kick.wav", 200)
+    _wav(song / "Media" / "Vox.wav", 180)
+    assert round(export.song_audio_seconds(song)) == 200
+    assert "loop or a selection" in export.short_bounce_warning(42, 200)
+    assert export.short_bounce_warning(190, 200) is None      # the whole song (takes start a little early)
+    assert export.short_bounce_warning(20, 30) is None        # a short song: too close to call
+    assert export.song_audio_seconds(tmp_path / "nowhere") is None
