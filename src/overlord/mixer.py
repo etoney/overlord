@@ -279,12 +279,18 @@ class Mixer:
         for _ in range(max_banks):
             if not self._bank("left"):
                 break
+        def selected_now() -> list[bool]:
+            self.s.wait_quiet()
+            return [bool(self.s.state.strips[i].select) for i in range(STRIPS)]
         views = [list(self.names())]
+        sel_views = [selected_now()]
         for _ in range(max_banks):
             if not self._bank("right"):
                 break
             views.append(list(self.names()))
+            sel_views.append(selected_now())
         out: list[tuple[int, int, str]] = []   # (view, strip, name), unique channels only
+        self._selected = []                     # names of the tracks selected in Studio Pro
         prev = None
         for v, names in enumerate(views):
             start = 0
@@ -296,6 +302,8 @@ class Mixer:
             for i in range(start, STRIPS):
                 if names[i].strip():
                     out.append((v, i, names[i]))
+                    if sel_views[v][i]:
+                        self._selected.append(names[i])
             prev = names
         self._views = len(views)
         return out
@@ -307,6 +315,11 @@ class Mixer:
         A fader that won't stay (volume automation in Read) is put back and reported."""
         chans = self._all_strips()
         pending = [(m["track"], float(m["fader_change_db"])) for m in moves if abs(float(m.get("fader_change_db", 0))) >= 0.05]
+        if len(self._selected) > 1:
+            # Studio Pro moves every selected track's fader together: moving one would move them all
+            raise RuntimeError(f"{len(self._selected)} tracks are selected in Studio Pro ({', '.join(self._selected[:6])}"
+                               f"{', ...' if len(self._selected) > 6 else ''}), so moving one fader would move them all. "
+                               "Click a single track (or an empty spot) in Studio Pro, then run it again")
         best: dict[str, tuple[int, list[int]]] = {}
         for name, _ in pending:
             w = _norm(name)

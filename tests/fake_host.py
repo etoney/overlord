@@ -17,7 +17,7 @@ from overlord.mcu import BUTTONS, FADER_MAX, MCUSurface
 
 class FakeStudio:
     def __init__(self, tracks: list[str], lcd_delay: float = 0.15, last_bank_fills: bool = False,
-                 automated: set[int] | None = None):
+                 automated: set[int] | None = None, multi_selected: set[int] | None = None):
         self.tracks = tracks
         self.last_bank_fills = last_bank_fills   # Studio Pro: the last bank shifts by fewer than 8
         self.automated = automated or set()      # tracks whose volume automation (Read) holds the fader
@@ -27,6 +27,7 @@ class FakeStudio:
         self.mutes = {i: False for i in range(len(tracks))}
         self.arms = {i: False for i in range(len(tracks))}
         self.selected: int | None = None
+        self.multi = set(multi_selected or ())   # several tracks selected: their faders move together
         self.view = "overview"
         self.lcd_delay = lcd_delay
         self.surface = MCUSurface(self.receive)
@@ -68,13 +69,17 @@ class FakeStudio:
                     t = self.offset + strip
                     v = round(self.faders.get(t, 0.0) * FADER_MAX)
                     self.push([0xE0 | strip, v & 0x7F, v >> 7])
+                    self.push([0x90, 0x18 + strip, 0x7F if self._is_sel(t) else 0])
             return
         for strip in range(8):
             t = self.offset + strip
             v = round(self.faders.get(t, 0.0) * FADER_MAX)
             self.push([0xE0 | strip, v & 0x7F, v >> 7])
             self.push([0x90, 0x10 + strip, 0x7F if self.mutes.get(t) else 0])
-            self.push([0x90, 0x18 + strip, 0x7F if self.selected == t else 0])
+            self.push([0x90, 0x18 + strip, 0x7F if self._is_sel(t) else 0])
+
+    def _is_sel(self, t):
+        return t == self.selected or t in self.multi
 
     # surface -> host
     def receive(self, msg):
@@ -123,7 +128,13 @@ class FakeStudio:
                 v = round(self.faders[t] * FADER_MAX)
                 threading.Timer(0.05, lambda st=status, v=v: self.push([st, v & 0x7F, v >> 7])).start()
                 return
-            self.faders[t] = ((msg[2] << 7) | msg[1]) / FADER_MAX
+            new = ((msg[2] << 7) | msg[1]) / FADER_MAX
+            if t in self.multi and len(self.multi) > 1:   # Studio Pro: one selected fader moves them all
+                d = new - self.faders[t]
+                for o in self.multi:
+                    self.faders[o] = min(1.0, max(0.0, self.faders[o] + d))
+                return
+            self.faders[t] = new
         elif status == 0xB0 and 0x10 <= msg[1] < 0x18:
             val = msg[2]
             ticks = -(val & 0x3F) if val & 0x40 else val

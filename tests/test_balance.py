@@ -62,3 +62,15 @@ def test_balance_prefers_the_more_specific_short_name():
     assert not out["skipped"], out["skipped"]
     assert m.pos_to_db(s.faders[0]) == pytest.approx(before[0] + 2.0, abs=0.35)
     assert m.pos_to_db(s.faders[1]) == pytest.approx(before[1] + 4.0, abs=0.35)
+
+
+def test_balance_stops_when_several_tracks_are_selected():
+    # Studio Pro moves every selected track's fader together: one -2.5 dB move would hit them all, again and again
+    sel = {TRACKS.index("25_LeadVox"), TRACKS.index("26_LeadVoxDT1"), TRACKS.index("15_Synth")}
+    s = FakeStudio(TRACKS, lcd_delay=0.02, last_bank_fills=True, multi_selected=sel)
+    s.refresh()
+    m = Mixer(s.surface)
+    before = dict(s.faders)
+    with pytest.raises(RuntimeError, match="3 tracks are selected"):
+        m.apply_balance([{"track": "25_LeadVox", "fader_change_db": 3.0}, {"track": "15_Synth", "fader_change_db": -2.5}], settle=0.05)
+    assert s.faders == before   # nothing moved

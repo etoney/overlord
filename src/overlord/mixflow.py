@@ -242,7 +242,10 @@ class MixJob:
                 self._say(f"BALANCE: moving {len(moves)} fader(s) first")
                 try:
                     got = self.balance(moves)
-                except Exception as e:  # surface trouble: the moves go on TRIM at APPLY
+                except Exception as e:
+                    if "selected in Studio Pro" in str(e):   # stop before anything changes: the user can fix it
+                        raise
+                    # surface trouble: the moves go on TRIM at APPLY
                     got = {"moved": [], "faders": [], "skipped": [{"track": m["track"], "why": str(e)} for m in moves]}
                 for f in got.get("faders", []):
                     self._say(f"  fader {f['channel']}: {f['from_db']:+.1f} -> {f['to_db']:+.1f} dB ({', '.join(f['tracks'])})")
